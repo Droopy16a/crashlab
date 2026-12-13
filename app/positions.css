@@ -65,7 +65,7 @@ article.positions[data-expanded="true"] {
   align-items: stretch;
   padding: 20px clamp(15px, 1.5vw, 32px) 24px;
   gap: 20px;
-  overflow: auto;
+  overflow: hidden auto;
   scrollbar-width: thin;
 }
 .position-heading,
@@ -231,7 +231,7 @@ article.positions[data-expanded="true"] {
 }
 .holdings {
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden auto;
   scrollbar-width: thin;
   display: flex;
   flex-direction: column;

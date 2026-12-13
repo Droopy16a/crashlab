@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   IconActivity,
+  IconFlask,
+  IconRobot,
+  IconChartPie,
+  IconBook,
   IconArrowUp,
   IconSparkles,
   IconArrowBackUp,
@@ -12,9 +16,6 @@ import {
   IconChartLine,
   IconCheck,
   IconChevronDown,
-  IconCurrencyBitcoin,
-  IconCurrencyEthereum,
-  IconCurrencySolana,
   IconFocus2,
   IconLine,
   IconLineDashed,
@@ -33,13 +34,11 @@ import {
 } from "@tabler/icons-react";
 import Chart, { type Drawing } from "./chart";
 import {
-  assets,
-  dateAt,
-  end,
-  generate,
+  epoch,
   priceText,
+  quoteText,
   start,
-  timeText,
+  type Candle,
   type Asset,
 } from "./market";
 
@@ -51,22 +50,104 @@ const tools = [
   ["Rectangle", IconSquare],
 ] as const;
 const intervals = { "1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240 };
-const coins = {
-  BTC: IconCurrencyBitcoin,
-  ETH: IconCurrencyEthereum,
-  SOL: IconCurrencySolana,
-};
+import MarketSearch from "./market-search";
+import { CoinLogo } from "./coin-logo";
+import type { palette } from "./palette";
 
+import {
+  defaultRun,
+  sourceLabel,
+  at,
+  type Run,
+  type LabState,
+  type Snapshot,
+  type LabPage,
+} from "./session";
+import { observe, marketEvents } from "./scenarios";
 import TradeDock from "./trade-dock";
-function AskAI() {
+function AskAI({
+  bars,
+  asset,
+  interval,
+}: {
+  bars?: Candle[];
+  asset: Asset;
+  interval: number;
+}) {
   const [question, setQuestion] = useState("");
-  const [notice, setNotice] = useState(false);
+  const [notice, setNotice] = useState("");
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  function clear() {
+    request.current?.abort();
+    setNotice("");
+  }
   return (
     <form
       className="dock glass ask-ai"
-      onSubmit={(event) => {
+      onSubmit={async (event) => {
         event.preventDefault();
-        if (question.trim()) setNotice(true);
+        clear();
+        if (!question.trim()) return;
+        const summary = answer(question, bars);
+        const model = process.env.NEXT_PUBLIC_LOCAL_MODEL;
+        if (!model || !bars?.length) {
+          setNotice(summary);
+          return;
+        }
+        const controller = new AbortController();
+        request.current = controller;
+        setNotice("Asking " + model + "…");
+        try {
+          const response = await fetch(
+            "http://127.0.0.1:11434/v1/chat/completions",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              redirect: "error",
+              credentials: "omit",
+              signal: AbortSignal.any([
+                controller.signal,
+                AbortSignal.timeout(45000),
+              ]),
+              body: JSON.stringify({
+                model,
+                stream: false,
+                messages: [
+                  {
+                    role: "system",
+                    content:
+                      "Summarize the supplied market observations in up to 60 words. No investment advice or predictions.",
+                  },
+                  {
+                    role: "user",
+                    content: JSON.stringify({
+                      asset,
+                      intervalMinutes: interval,
+                      bars: bars
+                        .slice(-20)
+                        .map(({ open, high, low, close, volume }) => ({
+                          open,
+                          high,
+                          low,
+                          close,
+                          volume,
+                        })),
+                      question,
+                    }),
+                  },
+                ],
+              }),
+            },
+          );
+          if (!response.ok) throw Error();
+          const value = (await response.json()).choices?.[0]?.message?.content;
+          if (typeof value !== "string" || !value.trim()) throw Error();
+          if (!controller.signal.aborted) setNotice(model + " · " + value);
+        } catch {
+          if (!controller.signal.aborted)
+            setNotice("Local model unavailable. " + summary);
+        }
       }}
     >
       <IconSparkles size={21} stroke={1.6} aria-hidden="true" />
@@ -76,19 +157,47 @@ function AskAI() {
         value={question}
         onChange={(event) => {
           setQuestion(event.target.value);
-          setNotice(false);
+          clear();
         }}
         onKeyDown={(event) => {
-          if (event.key === "Escape") setNotice(false);
+          if (event.key === "Escape") clear();
         }}
       />
       <button aria-label="Submit question" disabled={!question.trim()}>
         <IconArrowUp />
       </button>
-      {notice && (
-        <output>AI is not connected. Your question stays here.</output>
-      )}
+      {notice && <output onClick={() => clear()}>{notice}</output>}
     </form>
+  );
+}
+
+function answer(question: string, bars?: Candle[]) {
+  const recent = bars?.slice(-20);
+  if (!recent?.length) return "Waiting for market data.";
+  const last = recent.at(-1)!.close;
+  const average =
+    recent.reduce((total, b) => total + b.close, 0) / recent.length;
+  const high = Math.max(...recent.map((b) => b.high)),
+    low = Math.min(...recent.map((b) => b.low));
+  const change = (last / recent[0].open - 1) * 100;
+  const label = "Local statistics · " + recent.length + " bars · ";
+  if (/volume/i.test(question))
+    return (
+      label +
+      "Total volume " +
+      priceText(recent.reduce((v, b) => v + b.volume, 0)) +
+      " units."
+    );
+  if (/range|level|support|resistance|high|low/i.test(question))
+    return label + "Low " + quoteText(low) + " · High " + quoteText(high);
+  return (
+    label +
+    change.toFixed(2) +
+    "% · Last " +
+    quoteText(last) +
+    " · Mean close " +
+    quoteText(average) +
+    ". Ask about volume or range."
   );
 }
 
@@ -122,11 +231,25 @@ function AmbientMesh() {
 }
 
 import Link from "next/link";
+import {
+  cursorAt,
+  minuteUs,
+  partialBar,
+  stepTick,
+  tickTime,
+  type Cursor,
+} from "./ticks";
+import {
+  AgentControls,
+  AgentPositions,
+  useAgentMonitor,
+} from "./agent-monitor";
 import { useBinance } from "./use-binance";
 export default function Workspace({ live }: { live: boolean }) {
   const [asset, setAsset] = useState<Asset>("BTC");
   const [interval, setPeriod] = useState(15);
-  const [clock, setClock] = useState(start);
+  const [minute, setClock] = useState(start);
+  const [cursor, move] = useState<Cursor>();
   const [speed, setSpeed] = useState(1);
   const [playing, play] = useState(false);
   const [menu, open] = useState("");
@@ -136,34 +259,139 @@ export default function Workspace({ live }: { live: boolean }) {
   const [average, setAverage] = useState(false);
   const [line, setLine] = useState(false);
   const [full, setFull] = useState(false);
-  const [history, save] = useState<Drawing[][]>([[]]);
-  const [index, seek] = useState(0);
+  const monitor = useAgentMonitor();
+  const watching = !!monitor.agent;
+  const observed = monitor.run;
+  const replayHistory = useState<Drawing[][]>([[]]);
+  const replayIndex = useState(0);
+  const agentHistory = useState<Drawing[][]>([[]]);
+  const agentIndex = useState(0);
+  const [history, save] = watching ? agentHistory : replayHistory;
+  const [index, seek] = watching ? agentIndex : replayIndex;
   const [session, setSession] = useState(0);
-  const prices = useMemo(
-    () =>
-      live
-        ? undefined
-        : {
-            BTC: generate("BTC"),
-            ETH: generate("ETH"),
-            SOL: generate("SOL"),
-          },
-    [live],
+  const [run, setRun] = useState<Run | undefined>(() =>
+    live ? undefined : defaultRun(),
   );
-  const data = prices?.[asset] ?? [];
+  const tape = run?.dataset.tape;
+  const clock =
+    tape && cursor
+      ? start + Math.floor((cursor.us - tape.from) / minuteUs)
+      : minute;
+  const prices = run?.dataset.prices;
+  const current = tape && cursor ? partialBar(tape, cursor) : undefined;
+  const print = tape && cursor ? tape.rows[cursor.index - 1] : undefined;
+  const end = start + (run?.scenario.duration ?? 2880);
+  const observation = run ? observe(run.scenario, clock) : undefined;
+  const visible = observation?.clock ?? clock;
+  const elapsed = clock - start;
+  const eventActive =
+    run &&
+    elapsed > run.scenario.onset &&
+    elapsed <= run.scenario.onset + run.scenario.length;
+  const eventLabel = [
+    eventActive &&
+      run.scenario.event !== "none" &&
+      marketEvents[run.scenario.event],
+    run?.execution.stress &&
+      (cursor?.us ?? clock) >= run.execution.stress.start &&
+      (cursor?.us ?? clock) < run.execution.stress.end &&
+      "Execution stress",
+    observation?.status,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const [page, setPage] = useState<LabPage | null>(null);
+  const [restored, setRestored] = useState<Snapshot["account"]>();
+  const [searching, setSearching] = useState(false);
+  const [requestedAsset, requestAsset] = useState<Asset>();
+  function searchMarkets() {
+    open("");
+    play(false);
+    setSearching(true);
+  }
+  function chooseMarket(a: string) {
+    setSearching(false);
+    if (a === asset) return;
+    if (run && (!prices?.[a]?.length || tape)) {
+      requestAsset(a);
+      show("CrashLab");
+      return;
+    }
+    setAsset(a);
+    save([[]]);
+    seek(0);
+  }
+  function show(next: LabPage | null) {
+    if (next !== "CrashLab") requestAsset(undefined);
+    setPage(next);
+    open("");
+    if (next) play(false);
+  }
+  function load(next: Run, saved?: Snapshot) {
+    restart();
+    requestAsset(undefined);
+    setRun(next);
+    move(
+      saved?.cursor ??
+        (next.dataset.tape
+          ? { index: 0, us: next.dataset.tape.from }
+          : undefined),
+    );
+    setRestored(saved?.account);
+    setAsset(saved?.asset ?? next.asset);
+    setClock(saved?.clock ?? start);
+    setPeriod(saved?.interval ?? (next.scenario.duration < 120 ? 1 : 15));
+    setSpeed(saved?.speed ?? 1);
+    save([saved?.drawings ?? []]);
+    seek(0);
+    setPage(null);
+    play(false);
+  }
+  const lab: LabState = {
+    watch(agent) {
+      show(null);
+      play(false);
+      agentHistory[1]([[]]);
+      agentIndex[1](0);
+      monitor.watch(agent);
+    },
+    page,
+    requestedAsset,
+    run,
+    show,
+    load,
+    restored,
+    visible,
+    blocked: visible !== clock,
+    view: { asset, clock, cursor, speed, interval, drawings: history[index] },
+  };
+  const base = prices?.[asset] ?? [];
+  const data = current ? [...base.slice(0, visible), current] : base;
   function restart() {
+    setRestored(undefined);
+    save([[]]);
+    seek(0);
     setClock(start);
+    move(tape ? { us: tape.from, index: 0 } : undefined);
     setSession((n) => n + 1);
     open("");
   }
   const { feed, failed } = useBinance(asset, interval, live);
-  const quote = live ? "USDT" : "USD";
+  const quote = live || run?.scenario.source === "historical" ? "USDT" : "USD";
   const status = failed ? "Offline" : feed ? "Live" : "Connecting";
-  const price = live ? feed?.bars.at(-1)?.close : data[clock - 1].close;
-  const change = live
-    ? (feed?.change ?? 0)
-    : (data[clock - 1].close / data[clock - 1440].open - 1) * 100;
-  const Coin = coins[asset];
+  const chartAsset = observed?.state.asset ?? asset;
+  const price = watching
+    ? observed?.state.price
+    : live
+      ? feed?.bars.at(-1)?.close
+      : (current?.close ?? data[visible - 1].close);
+  const change = watching
+    ? 0
+    : live
+      ? (feed?.change ?? 0)
+      : (price! / data[visible - 1440].open - 1) * 100;
+  const [theme, setTheme] = useState<ReturnType<typeof palette>>();
+  const offset = run ? (run.dataset.epoch - epoch) / 60000 : 0;
   const running = playing && clock < end;
   const toggle = (name: string) => open(menu === name ? "" : name);
   function commit(drawings: Drawing[]) {
@@ -172,20 +400,34 @@ export default function Workspace({ live }: { live: boolean }) {
   }
   useEffect(() => {
     if (!running) return;
+    if (tape) {
+      const timer = setInterval(
+        () =>
+          move((c) =>
+            c ? cursorAt(tape, Math.min(tape.to, c.us + 100000 * speed)) : c,
+          ),
+        100,
+      );
+      return () => clearInterval(timer);
+    }
     const id = setInterval(
       () =>
         setClock((c) =>
-          Math.min(end, (Math.floor(c / interval) + 1) * interval),
+          Math.min(
+            end,
+            (Math.floor((c + offset) / interval) + 1) * interval - offset,
+          ),
         ),
       1000 / speed,
     );
     return () => clearInterval(id);
-  }, [running, speed, interval]);
+  }, [running, speed, interval, end, offset, tape]);
   useEffect(() => {
     const close = (e: PointerEvent) => {
       if (!(e.target as Element).closest(".popup")) open("");
     };
     const key = (e: KeyboardEvent) => {
+      if ((e.target as Element)?.closest?.("dialog")) return;
       if (
         e.ctrlKey &&
         !e.altKey &&
@@ -218,18 +460,86 @@ export default function Workspace({ live }: { live: boolean }) {
       document.removeEventListener("pointerdown", close);
       document.removeEventListener("keydown", key);
     };
-  }, [history.length]);
+  }, [history.length, seek]);
   return (
-    <main className={full ? "full" : ""} data-asset={asset}>
+    <main
+      className={full ? "full" : ""}
+      data-asset={chartAsset}
+      style={
+        theme
+          ? ({
+              "--primary": theme.primary,
+              "--secondary": theme.secondary,
+              "--sat": theme.saturation + "%",
+            } as React.CSSProperties)
+          : undefined
+      }
+    >
+      {searching && (
+        <MarketSearch
+          select={chooseMarket}
+          current={asset}
+          close={() => setSearching(false)}
+          quote={quote}
+          loaded={
+            prices
+              ? Object.keys(prices).filter((a) => prices[a].length)
+              : undefined
+          }
+        />
+      )}
       <AmbientMesh />
       <header>
         <h1>
           <IconActivity size={33} stroke={2.5} />
           MarketCrashLab
         </h1>
-        <Link className="mode" href={live ? "/training" : "/"}>
-          {live ? "Training" : "Live markets"} ↗
-        </Link>
+        {/* <button
+          className="search-launch"
+          onClick={searchMarkets}
+          title="Search crypto"
+        >
+          <IconSearch />
+          <span>Search crypto</span>
+        </button> */}
+        {watching ? (
+          <button onClick={() => monitor.watch()}>
+            <IconRobot />
+            Back to Training
+          </button>
+        ) : (
+          <>
+            {run && (
+              <>
+                <button
+                  className="lab-link"
+                  title="CrashLab"
+                  onClick={() => show("CrashLab")}
+                >
+                  <IconFlask />
+                  <span>CrashLab</span>
+                </button>
+                <button
+                  className="lab-link"
+                  title="Agent Lab"
+                  onClick={() => show("Agent Lab")}
+                >
+                  <IconRobot />
+                  <span>Agent Lab</span>
+                </button>
+              </>
+            )}
+            <button title="Portfolio" onClick={() => show("Portfolio")}>
+              <IconChartPie />
+            </button>
+            <button title="Market depth" onClick={() => show("Depth")}>
+              <IconBook />
+            </button>
+            <Link className="mode" href={live ? "/training" : "/"}>
+              {live ? "Training" : "Live markets"} ↗
+            </Link>
+          </>
+        )}
         <button
           title="Undo drawing"
           aria-keyshortcuts="Control+Z"
@@ -263,9 +573,7 @@ export default function Workspace({ live }: { live: boolean }) {
             <button onClick={() => setVolume(!volume)}>
               Volume {volume && <IconCheck />}
             </button>
-            <small>
-              {live ? "Binance Spot" : "Seeded synthetic prices"} · UTC
-            </small>
+            <small>{sourceLabel(run)} · UTC</small>
           </section>
         </div>
         <button
@@ -299,59 +607,51 @@ export default function Workspace({ live }: { live: boolean }) {
         <nav>
           <div className="popup symbol">
             <button
-              aria-expanded={menu === "asset"}
-              onClick={() => toggle("asset")}
+              aria-expanded={searching}
+              aria-haspopup="dialog"
+              disabled={watching}
+              onClick={searchMarkets}
               title="Select market"
             >
-              <b className={asset}>
-                <Coin size={23} stroke={2.4} />
-              </b>
-              {asset}/{quote} <IconChevronDown size={16} />
+              <CoinLogo
+                key={chartAsset}
+                asset={chartAsset}
+                onPalette={setTheme}
+              />
+              <span>
+                {chartAsset}/{watching ? "USD" : quote}
+              </span>{" "}
+              {!watching && <IconChevronDown size={16} />}
             </button>
-            <section inert={menu !== "asset"}>
-              {assets.map((a) => (
-                <button
-                  key={a}
-                  onClick={() => {
-                    if (a !== asset) {
-                      setAsset(a);
-                      save([[]]);
-                      seek(0);
-                    }
-                    open("");
-                  }}
-                >
-                  {a}/{quote} {a === asset && <IconCheck />}
-                </button>
-              ))}
-            </section>
           </div>
-          {(full || (live && failed)) && (
-            <small>{live ? status : "Synthetic"}</small>
+          {!watching && (full || (live && failed)) && (
+            <small>{live ? status : sourceLabel(run)}</small>
           )}
           {price !== undefined && (
             <>
-              <div className="value">{priceText(price)}</div>
-              <div
-                className={change >= 0 ? "gain" : "loss"}
-                title="24 hour change"
-              >
-                {change >= 0 ? (
-                  <IconTrendingUp size={18} />
-                ) : (
-                  <IconTrendingDown size={18} />
-                )}
-                {change >= 0 ? "+" : ""}
-                {change.toFixed(2)}%
-              </div>
+              <div className="value">{quoteText(price)}</div>
+              {!watching && (
+                <div
+                  className={change >= 0 ? "gain" : "loss"}
+                  title="24 hour change"
+                >
+                  {change >= 0 ? (
+                    <IconTrendingUp size={18} />
+                  ) : (
+                    <IconTrendingDown size={18} />
+                  )}
+                  {change >= 0 ? "+" : ""}
+                  {change.toFixed(2)}%
+                </div>
+              )}
             </>
           )}
           <div className="options">
             {Object.entries(intervals).map(([label, n]) => (
               <button
                 key={n}
-                aria-pressed={interval === n}
-                onClick={() => setPeriod(n)}
+                aria-pressed={(watching ? monitor.interval : interval) === n}
+                onClick={() => (watching ? monitor.period(n) : setPeriod(n))}
               >
                 {label}
               </button>
@@ -383,7 +683,49 @@ export default function Workspace({ live }: { live: boolean }) {
             </div>
           </div>
         </nav>
-        {live && !feed ? (
+        {watching && observed && (
+          <div className="agent-strip">
+            <span>
+              Synthetic · {marketEvents[observed.event]} · Seed {observed.seed}{" "}
+              {observed.state.status}
+            </span>
+            <div className="watch-key">
+              <span>▲ Long</span>
+              <span>▼ Short</span>
+              <span>◆ Exit</span>
+            </div>
+          </div>
+        )}
+        {!watching && tape && cursor && (
+          <div className="print-strip">
+            <span>{tickTime(cursor.us).slice(0, 10)} · Binance Spot</span>
+            {print ? (
+              <>
+                <strong
+                  style={{ color: print.buyerMaker ? "#ff998e" : "#87e8cb" }}
+                >
+                  {print.buyerMaker ? "Sell" : "Buy"} {print.quantity} {asset}
+                </strong>
+                <span>
+                  #{print.id} · {tickTime(print.us).slice(11, -1)}
+                </span>
+              </>
+            ) : (
+              <span>Awaiting first trade</span>
+            )}
+          </div>
+        )}
+        {watching && !observed ? (
+          <div className="waiting">
+            {monitor.runs === null
+              ? "Activity unavailable. Retrying…"
+              : !monitor.runs
+                ? "Loading agent…"
+                : monitor.offline
+                  ? "Agent disconnected"
+                  : "Waiting for the agent to start a simulation…"}
+          </div>
+        ) : live && !feed ? (
           <div className="waiting">
             {failed
               ? "Binance unavailable · Retrying…"
@@ -391,10 +733,14 @@ export default function Workspace({ live }: { live: boolean }) {
           </div>
         ) : (
           <Chart
+            key={observed?.id ?? session}
+            markers={observed?.markers}
             live={live}
-            data={feed?.bars ?? data}
-            clock={clock}
-            interval={interval}
+            data={observed?.bars ?? feed?.bars ?? data}
+            clock={observed?.state.visible ?? visible + (current ? 1 : 0)}
+            source={watching ? "Agent replay" : sourceLabel(run)}
+            offset={observed?.offset ?? offset}
+            interval={observed?.interval ?? interval}
             tool={tool}
             drawings={history[index]}
             add={(d) => commit([...history[index], d])}
@@ -405,18 +751,39 @@ export default function Workspace({ live }: { live: boolean }) {
           />
         )}
       </article>
+      {watching && (
+        <>
+          <AgentPositions run={observed} />
+          <AgentControls monitor={monitor} />
+        </>
+      )}
       <TradeDock
+        suspended={watching}
         key={session}
+        lab={lab}
         replay={prices ? { prices, clock } : undefined}
         asset={asset}
-        price={failed ? undefined : price}
+        price={failed || watching ? undefined : price}
         updated={feed?.updated}
       >
         {live ? (
-          <AskAI />
+          <AskAI
+            asset={asset}
+            interval={interval}
+            key={asset + interval}
+            bars={failed ? undefined : feed?.bars}
+          />
         ) : (
           <div className="dock glass replay-controls">
-            <strong className="synthetic">Synthetic</strong>
+            <strong className="synthetic" title={sourceLabel(run)}>
+              {sourceLabel(run)}
+            </strong>
+            {eventLabel && (
+              <output className="feed-alert">
+                {eventLabel}
+                {lab.blocked ? " · Trading paused" : ""}
+              </output>
+            )}
             <button
               title="Restart replay and reset simulated account"
               aria-label="Restart replay"
@@ -429,21 +796,41 @@ export default function Workspace({ live }: { live: boolean }) {
             </button>
             <button
               className="play"
-              title={running ? "Pause" : "Play replay"}
+              title={
+                clock === end
+                  ? "View replay results"
+                  : running
+                    ? "Pause"
+                    : "Play replay"
+              }
               onClick={() => {
-                if (clock === end) restart();
+                if (clock === end) return show("Portfolio");
                 play(!running);
               }}
             >
-              {running ? <IconPlayerPauseFilled /> : <IconPlayerPlayFilled />}
+              {clock === end ? (
+                <IconChartPie />
+              ) : running ? (
+                <IconPlayerPauseFilled />
+              ) : (
+                <IconPlayerPlayFilled />
+              )}
             </button>
             <button
-              title="Next candle"
+              title={tape ? "Next trade" : "Next candle"}
               disabled={clock === end}
               onClick={() => {
                 play(false);
+                if (tape && cursor) {
+                  move(stepTick(tape, cursor));
+                  return;
+                }
                 setClock(
-                  Math.min(end, (Math.floor(clock / interval) + 1) * interval),
+                  Math.min(
+                    end,
+                    (Math.floor((clock + offset) / interval) + 1) * interval -
+                      offset,
+                  ),
                 );
               }}
             >
@@ -458,28 +845,38 @@ export default function Workspace({ live }: { live: boolean }) {
                 {speed}x <IconChevronDown size={14} />
               </button>
               <section inert={menu !== "speed"}>
-                {[0.5, 1, 2, 5, 10].map((n) => (
-                  <button
-                    key={n}
-                    onClick={() => {
-                      setSpeed(n);
-                      open("");
-                    }}
-                  >
-                    {n}x {n === speed && <IconCheck />}
-                  </button>
-                ))}
+                {(tape ? [0.5, 1, 2, 5, 10, 30, 60] : [0.5, 1, 2, 5, 10]).map(
+                  (n) => (
+                    <button
+                      key={n}
+                      onClick={() => {
+                        setSpeed(n);
+                        open("");
+                      }}
+                    >
+                      {n}x {n === speed && <IconCheck />}
+                    </button>
+                  ),
+                )}
               </section>
             </div>
             <i />
             <time>
-              {dateAt(clock).toLocaleDateString("en-US", {
-                month: "short",
-                day: "numeric",
-                year: "numeric",
-                timeZone: "UTC",
-              })}{" "}
-              <span>{timeText(clock)} UTC</span>
+              {cursor ? (
+                <span title={tickTime(cursor.us)}>
+                  {tickTime(cursor.us).slice(11, 23)} UTC
+                </span>
+              ) : (
+                <>
+                  {at(run!, clock).toLocaleDateString("en-US", {
+                    month: "short",
+                    day: "numeric",
+                    year: "numeric",
+                    timeZone: "UTC",
+                  })}{" "}
+                  <span>{at(run!, clock).toISOString().slice(11, 16)} UTC</span>
+                </>
+              )}
             </time>
           </div>
         )}{" "}
@@ -487,4 +884,3 @@ export default function Workspace({ live }: { live: boolean }) {
     </main>
   );
 }
-

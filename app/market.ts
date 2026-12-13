@@ -10,8 +10,8 @@ export type Candle = {
 export const start = 14400;
 export const end = start + 2880;
 export const epoch = Date.UTC(2025, 2, 5, 16);
-export const assets = ["BTC", "ETH", "SOL"] as const;
-export type Asset = (typeof assets)[number];
+export type Asset = string;
+export const assets: readonly Asset[] = ["BTC", "ETH", "SOL"];
 
 // A scripted intraday path with seeded minute-level variation.
 const path = [
@@ -25,7 +25,10 @@ export function generate(asset: Asset) {
   let seed = 127 + assets.indexOf(asset);
   const random = () =>
     (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296;
-  const scale = { BTC: 1, ETH: 0.052, SOL: 0.00232 }[asset];
+  const scale = (
+    { BTC: 1, ETH: 0.052, SOL: 0.00232 } as Record<string, number>
+  )[asset];
+  if (!assets.includes(asset)) throw Error("Unsupported synthetic market");
   let price = 64100;
   const data: Candle[] = [];
   for (let time = 0; time < end; time++) {
@@ -58,13 +61,17 @@ export function aggregate(
   clock: number,
   interval: number,
   count: number,
+  offset = 0,
 ) {
   const bars: Candle[] = [];
-  const first = Math.max(0, (Math.ceil(clock / interval) - count) * interval);
+  const first = Math.max(
+    0,
+    (Math.ceil((clock + offset) / interval) - count) * interval - offset,
+  );
   for (let i = first; i < clock; i++) {
     const bar = bars.at(-1);
     const tick = data[i];
-    if (!bar || i % interval === 0) bars.push({ ...tick });
+    if (!bar || (i + offset) % interval === 0) bars.push({ ...tick });
     else {
       bar.close = tick.close;
       bar.high = Math.max(bar.high, tick.high);
@@ -75,6 +82,12 @@ export function aggregate(
   return bars;
 }
 
+export const quoteText = (value: number) =>
+  value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits:
+      Math.abs(value) < 1 ? 8 : Math.abs(value) < 100 ? 6 : 2,
+  });
 export const priceText = (value: number) =>
   value.toLocaleString("en-US", {
     minimumFractionDigits: 2,

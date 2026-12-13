@@ -6,7 +6,7 @@ import "./motion.css";
 export const metadata: Metadata = {
   title: "MarketCrashLab · Markets",
   description:
-    "Follow Binance Spot markets or practice with synthetic replay.",
+    "Simulate trades, replay Binance history and benchmark strategies under stress.",
 };
 
 export default function RootLayout({
@@ -20,4 +20,3 @@ export default function RootLayout({
     </html>
   );
 }
-

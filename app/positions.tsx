@@ -7,8 +7,10 @@ import {
   IconWallet,
   IconClock,
 } from "@tabler/icons-react";
-import { priceText, type Asset } from "./market";
+import { quoteText, priceText, type Asset } from "./market";
 import {
+  executionAt,
+  type ExecutionSettings,
   available,
   cancel,
   exitError,
@@ -26,29 +28,34 @@ export type Quotes = Partial<Record<Asset, Quote | undefined>>;
 type Setter = Dispatch<SetStateAction<Account>>;
 type Props = {
   account: Account;
+  blocked: boolean;
   quotes: Quotes;
   setAccount: Setter;
   expanded: boolean;
   expand: (value: boolean) => void;
 };
 
-function Holding({
+export function Holding({
   currency,
   p,
   quote,
+  settings,
+  blocked,
   setAccount,
 }: {
   currency: string;
   p: Position;
   quote?: Quote;
-  setAccount: Setter;
+  settings: ExecutionSettings;
+  blocked: boolean;
+  setAccount?: Setter;
 }) {
   const [mode, setMode] = useState<"edit" | "close" | "details" | null>(null);
   const [tp, take] = useState("");
   const [sl, stop] = useState("");
   const [stale, warn] = useState(false);
   const price = quote?.price;
-  const pnl = p.entry && price ? profit(p, price) : undefined;
+  const pnl = p.entry && price ? profit(p, price, settings) : undefined;
   const exits = {
     tp: tp ? Number(tp) : undefined,
     sl: sl ? Number(sl) : undefined,
@@ -64,7 +71,7 @@ function Holding({
       warn(true);
       return;
     }
-    if (error) return;
+    if (error || !setAccount) return;
     setAccount((a) =>
       !p.entry
         ? cancel(a, p.id)
@@ -85,7 +92,17 @@ function Holding({
         </span>
       </div>
       <div className="holding-line">
-        <p>{p.entry ? "Net P&L · " + currency : p.kind + " · Pending"}</p>
+        <p>
+          {p.exitReason
+            ? p.exitReason + " · Pending"
+            : p.cancelAt
+              ? "Cancel requested"
+              : p.closeAt
+                ? "Close requested"
+                : p.entry
+                  ? "Net P&L · " + currency
+                  : p.kind + " · Pending"}
+        </p>
         {p.entry && (
           <div className="holding-pnl" data-loss={(pnl ?? 0) < 0}>
             {pnl === undefined ? "—" : (pnl > 0 ? "+" : "") + priceText(pnl)}
@@ -94,9 +111,9 @@ function Holding({
       </div>
       <dl>
         <dt>{p.entry ? "Entry" : "Order price"}</dt>
-        <dd>{priceText(p.entry ?? p.target)}</dd>
+        <dd>{quoteText(p.entry ?? p.target)}</dd>
         <dt>Market</dt>
-        <dd>{price ? priceText(price) : "Offline"}</dd>
+        <dd>{price ? quoteText(price) : "Offline"}</dd>
         <dt>Size · {currency}</dt>
         <dd>{priceText(p.margin * p.leverage)}</dd>
         {mode && (
@@ -104,15 +121,15 @@ function Holding({
             <dt>Margin · {currency}</dt>
             <dd>{priceText(p.margin)}</dd>
             <dt>Est. liquidation</dt>
-            <dd>{priceText(liquidation(p, p.entry ?? p.target))}</dd>
+            <dd>{quoteText(liquidation(p, p.entry ?? p.target, settings))}</dd>
           </>
         )}
         {(mode || p.tp || p.sl) && mode !== "edit" && (
           <>
             <dt>Take profit</dt>
-            <dd>{p.tp ? priceText(p.tp) : "—"}</dd>
+            <dd>{p.tp ? quoteText(p.tp) : "—"}</dd>
             <dt>Stop loss</dt>
-            <dd>{p.sl ? priceText(p.sl) : "—"}</dd>
+            <dd>{p.sl ? quoteText(p.sl) : "—"}</dd>
           </>
         )}
       </dl>
@@ -143,7 +160,9 @@ function Holding({
       {mode === "close" && (
         <p>
           {p.entry
-            ? "Close this position at the latest sampled price?"
+            ? p.entryTradeId !== undefined
+              ? "Request a close on eligible future trades?"
+              : "Close this position at the latest sampled price?"
             : "Cancel this pending order?"}
         </p>
       )}
@@ -165,7 +184,7 @@ function Holding({
             </button>
             <button
               className="execute"
-              disabled={!!error || (!!p.entry && !price)}
+              disabled={blocked || !!error || (!!p.entry && !price)}
               onClick={submit}
             >
               {mode === "edit"
@@ -183,7 +202,7 @@ function Holding({
             >
               {mode ? "Less" : "Details"}
             </button>
-            {p.entry && (
+            {setAccount && p.entry && !p.exitReason && !p.closeAt && (
               <button
                 title="Edit take profit and stop loss"
                 onClick={() => {
@@ -195,9 +214,14 @@ function Holding({
                 TP / SL
               </button>
             )}
-            <button onClick={() => setMode("close")}>
-              {p.entry ? "Close" : "Cancel order"}
-            </button>
+            {setAccount && (
+              <button
+                disabled={!!(p.exitReason || p.closeAt || p.cancelAt)}
+                onClick={() => setMode("close")}
+              >
+                {p.entry ? "Close" : "Cancel order"}
+              </button>
+            )}
           </>
         )}
       </div>
@@ -208,6 +232,7 @@ function Holding({
 export default function Positions({
   account,
   quotes,
+  blocked,
   setAccount,
   expanded,
   expand,
@@ -285,6 +310,8 @@ export default function Positions({
                   currency={account.currency}
                   p={p}
                   quote={quotes[p.asset]}
+                  settings={executionAt(account)}
+                  blocked={blocked}
                   setAccount={setAccount}
                 />
               ))}

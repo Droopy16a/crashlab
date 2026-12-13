@@ -34,19 +34,12 @@ main {
   background: rgb(43 26 15);
   transition: background-color 900ms ease;
 }
-[data-asset="ETH"] .ambient {
-  background-color: #12162e;
-  --highlight: rgb(134 159 255 / 90%);
-  --shadow: rgb(42 52 104 / 85%);
-  --accent: rgb(114 91 224 / 80%);
-  --glow: rgb(205 224 255 / 53.3%);
-}
-[data-asset="SOL"] .ambient {
-  background-color: #0c2024;
-  --highlight: rgb(50 228 185 / 85%);
-  --shadow: rgb(53 33 90 / 85%);
-  --accent: rgb(153 69 255 / 85%);
-  --glow: rgb(103 248 226 / 55%);
+main[style*="--primary"] .ambient{
+ background-color:hsl(var(--primary) calc(var(--sat)*.66) 12%);
+ --highlight:hsl(var(--primary) var(--sat) 68% / .9);
+ --shadow:hsl(var(--primary) calc(var(--sat)*.64) 22% / .85);
+ --accent:hsl(var(--secondary) var(--sat) 49% / .83);
+ --glow:hsl(var(--primary) var(--sat) 85% / .54);
 }
 /* Render the diffuse layer at quarter scale to limit the blur surface. */
 .mesh {

@@ -1,0 +1,225 @@
+.search-launch {
+  border: 1px solid #fff2;
+  background: #fff1;
+  font-size: 13px;
+  font-weight: 450;
+  padding-inline: 15px;
+  margin-right: 8px;
+  white-space: nowrap;
+}
+.search-launch svg,
+.setup-market button svg {
+  width: 18px;
+}
+.coin-logo {
+  display: grid;
+  place-items: center;
+  object-fit: contain;
+  flex-shrink: 0;
+  border-radius: 50%;
+  width: 32px;
+  height: 32px;
+  background: #ffffff0b;
+}
+.coin-logo.missing {
+  color: #fff9;
+}
+.market-list .coin-logo {
+  width: 30px;
+  height: 30px;
+}
+@media (max-width: 660px) {
+  .symbol .coin-logo {
+    width: 25px;
+    height: 25px;
+  }
+}
+.setup-market {
+  display: grid;
+  gap: 8px;
+  color: #fff9f3cc;
+  font-size: 12px;
+}
+.setup-market > button {
+  font-size: 13px;
+  border: 1px solid #fff2;
+  background: #ffffff0a;
+  border-radius: 14px;
+  height: 42px;
+  padding: 0 12px;
+  justify-content: space-between;
+}
+.market-search {
+  border-radius: 26px;
+  padding: 0;
+  color: #fffaf6;
+  border: 1px solid #fff3;
+  background: linear-gradient(140deg, #fff1, transparent 65%), #151418c9;
+  backdrop-filter: blur(42px) saturate(135%);
+  box-shadow: 0 24px 90px #0006;
+  width: min(460px, 94vw);
+  max-height: 90dvh;
+  overflow: hidden;
+  font-size: 14px;
+}
+.market-search::backdrop {
+  background: #09090d52;
+  backdrop-filter: blur(5px);
+}
+.market-shell {
+  display: flex;
+  flex-direction: column;
+  max-height: 85dvh;
+}
+.market-input,
+.market-caption,
+.market-list > div {
+  display: flex;
+  align-items: center;
+}
+.market-input {
+  gap: 12px;
+  padding: 14px 14px 14px 22px;
+  border-bottom: 1px solid #fff2;
+}
+.market-input svg {
+  flex-shrink: 0;
+  width: 21px;
+}
+.market-search .market-input input {
+  font: inherit;
+  font-size: 16px;
+  flex: 1;
+  min-width: 0;
+  background: none;
+  color: white;
+  outline: none;
+  border: none;
+  padding: 0;
+  height: 38px;
+}
+.market-input input::placeholder {
+  color: #fffc;
+}
+.market-caption,
+.market-foot {
+  color: #fff9f3ab;
+  font-size: 12px;
+  padding: 16px 22px;
+  justify-content: space-between;
+  line-height: 1.5;
+}
+.market-foot {
+  border-top: 1px solid #fff2;
+}
+.market-list {
+  height: min(45dvh, 350px);
+  padding: 0 10px 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #fff3 transparent;
+}
+.market-list > div {
+  border-radius: 15px;
+  padding-right: 6px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 50px;
+}
+.market-list > div[data-active="true"],
+.market-list > div:hover {
+  background: #fff1;
+}
+.market-list > div button:first-child {
+  flex: 1;
+  justify-content: flex-start;
+  padding: 0 10px;
+  gap: 11px;
+  height: 50px;
+  color: #fffbf6;
+  background: none;
+}
+
+.market-list small {
+  display: inline;
+  color: #fff9f398;
+  font-size: 12px;
+  white-space: nowrap;
+  margin: 0;
+}
+.market-list button > small {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.market-list button svg {
+  width: 17px;
+  flex-shrink: 0;
+}
+.market-list .icon-tabler-star-filled {
+  color: #ffdb91;
+  width: 15px;
+}
+.market-list p {
+  color: #fff9f3bc;
+  text-align: center;
+}
+@media (max-width: 1050px) {
+  .search-launch span {
+    display: none;
+  }
+  .search-launch {
+    margin: 0;
+    padding: 0;
+  }
+}
+@media (max-width: 740px) {
+  .search-launch {
+    min-width: 28px;
+    border: none;
+    background: none;
+  }
+  .symbol button {
+    white-space: nowrap;
+  }
+  .value {
+    white-space: nowrap;
+  }
+}
+@media (max-width: 360px) {
+  header .search-launch {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .market-search[open] {
+    animation: lab-in 0.2s ease-out;
+  }
+}
+.market-list p.more-markets {
+  font-size: 12px;
+  padding: 14px 12px 6px;
+  margin: 6px 0;
+  border-top: 1px solid #fff2;
+  text-align: left;
+}
+@media (max-width: 500px) {
+  .symbol > button {
+    max-width: 41vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .symbol > button b {
+    flex-shrink: 0;
+  }
+  .symbol > button > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .symbol > button > svg {
+    flex-shrink: 0;
+  }
+  .chart-area nav > .value {
+    font-size: 14px;
+  }
+}

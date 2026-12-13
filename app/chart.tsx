@@ -1,10 +1,24 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
-import { aggregate, dateAt, priceText, timeText, type Candle } from "./market";
+import {
+  aggregate,
+  dateAt,
+  quoteText as priceText,
+  timeText,
+  type Candle,
+} from "./market";
 
 type Point = { time: number; price: number };
 export type Drawing = { mode: string; points: Point[] };
 type Options = {
+  markers?: {
+    time: number;
+    price: number;
+    kind: "Long" | "Short" | "Exit";
+    id: number;
+  }[];
   live: boolean;
+  offset: number;
+  source: string;
   data: Candle[];
   clock: number;
   interval: number;
@@ -18,7 +32,10 @@ type Options = {
 };
 
 export default function Chart({
+  markers,
   live,
+  offset,
+  source,
   data,
   clock,
   interval,
@@ -41,20 +58,31 @@ export default function Chart({
     return () => observer.disconnect();
   }, []);
   const compact = width < 600;
-  const w = Math.max(10, width - (compact ? 67 : 92));
   const h = Math.max(10, height - 36);
   const count = Math.round((compact ? 44 : 120) * zoom);
-  const series = live
-    ? data.slice(-count - 19)
-    : aggregate(data, clock, interval, count + 19);
+  const series =
+    live || markers
+      ? data.slice(-count - 19)
+      : aggregate(data, clock, interval, count + 19, offset);
   const bars = series.slice(-count);
   const last = bars.at(-1)!;
+  const lw = last.close < 100 ? 91 : compact ? 65 : 87;
+  const w = Math.max(10, width - lw - 3);
   const dx = w / (bars.length + (compact ? 2 : 6));
   const x = (time: number) => ((time - bars[0].time) / interval + 0.5) * dx;
-  const low = Math.min(...bars.map((b) => b.low));
-  const high = Math.max(...bars.map((b) => b.high));
+  const trades =
+    markers?.filter((m) => m.time >= bars[0].time && m.time < clock) ?? [];
+  const low = Math.min(
+    ...bars.map((b) => b.low),
+    ...trades.map((m) => m.price),
+  );
+  const high = Math.max(
+    ...bars.map((b) => b.high),
+    ...trades.map((m) => m.price),
+  );
   const maxVol = Math.max(1e-8, ...bars.map((b) => b.volume));
-  const unit = Math.max(0.0001, high - low) / (h * (volume ? 0.69 : 0.84));
+  const unit =
+    Math.max(1e-10, high * 1e-7, high - low) / (h * (volume ? 0.69 : 0.84));
   const y = (price: number) => h * 0.08 + (high - price) / unit;
   const step = unit * Math.max(55, h / 9);
   const factor = 10 ** Math.floor(Math.log10(step));
@@ -84,7 +112,7 @@ export default function Chart({
   }
   const selected =
     hover && bars[Math.round((hover.time - bars[0].time) / interval)];
-  const lw = compact ? 65 : 87;
+
   return (
     <svg
       ref={ref}
@@ -92,7 +120,7 @@ export default function Chart({
       aria-label={
         live
           ? "Binance price and volume chart"
-          : "Synthetic price and volume chart"
+          : source + " price and volume chart"
       }
       onWheel={(e) =>
         setZoom((z) =>
@@ -141,8 +169,8 @@ export default function Chart({
               vol = (h * 0.15 * b.volume) / maxVol,
               bw = dx * 0.72;
             const label =
-              interval >= 60 || timeText(b.time) === "00:00"
-                ? dateAt(b.time).toLocaleDateString("en-US", {
+              interval >= 60 || timeText(b.time + offset) === "00:00"
+                ? dateAt(b.time + offset).toLocaleDateString("en-US", {
                     month: "short",
                     day: "numeric",
                     timeZone: "UTC",
@@ -150,10 +178,10 @@ export default function Chart({
                       ? { hour: "2-digit", hourCycle: "h23" }
                       : {}),
                   })
-                : timeText(b.time);
+                : timeText(b.time + offset);
             return (
               <g key={b.time} fill={color(b)}>
-                {(b.time / interval) % stride === 0 && cx > 20 && (
+                {((b.time + offset) / interval) % stride === 0 && cx > 20 && (
                   <>
                     {grid && <line x1={cx} x2={cx} y2={h} className="grid" />}
                     <text x={cx} y={h + 24}>
@@ -241,6 +269,41 @@ export default function Chart({
             {priceText(last.close)}
           </text>
           <svg width={w} height={h}>
+            {trades.map((m) => {
+              const time =
+                Math.floor((m.time + offset) / interval) * interval - offset;
+              const label =
+                m.kind +
+                " #" +
+                m.id +
+                " · " +
+                priceText(m.price) +
+                " · " +
+                timeText(m.time + 1 + offset) +
+                " UTC";
+              return (
+                <g
+                  key={m.id + m.kind}
+                  role="img"
+                  aria-label={label}
+                  transform={`translate(${x(time)},${y(m.price)})`}
+                  stroke="#19171c"
+                  strokeWidth="1.5"
+                  strokeLinejoin="round"
+                >
+                  <title>{label}</title>
+                  {m.kind === "Exit" ? (
+                    <path d="M0 -6L6 0L0 6L-6 0Z" fill="#ffda90" />
+                  ) : (
+                    <path
+                      d="M0 0L-7 11H7Z"
+                      transform={m.kind === "Short" ? "rotate(180)" : undefined}
+                      fill={m.kind === "Long" ? up : down}
+                    />
+                  )}
+                </g>
+              );
+            })}
             {[...drawings, ...(draft ? [draft] : [])].map(
               ({ points, mode }, i) => {
                 const a = points[0],
@@ -277,7 +340,7 @@ export default function Chart({
           </svg>
           {selected && tool === "Crosshair" && (
             <text className="quote" x={3} y={14}>
-              {timeText(selected.time)}{" "}
+              {timeText(selected.time + offset)}{" "}
               {compact
                 ? ""
                 : "O " +

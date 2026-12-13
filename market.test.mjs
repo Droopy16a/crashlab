@@ -166,3 +166,17 @@ test("training processes inactive instruments at the same clock", () => {
   );
   assert.match(result.result, /ETH Long · Stop loss/);
 });
+
+test("custom UTC starts preserve partial candles and align time boundaries", () => {
+  for (const offset of [-527047, 137]) {
+    const clock = start + 23;
+    const bars = aggregate(data, clock, 15, 12, offset);
+    assert.equal(bars.length, 12);
+    assert.ok(bars.every((b) => (b.time + offset) % 15 === 0));
+    assert.deepEqual(
+      bars,
+      aggregate(data.slice(0, clock), clock, 15, 12, offset),
+    );
+    assert.equal(bars.at(-1).close, data[clock - 1].close);
+  }
+});

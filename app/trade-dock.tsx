@@ -1,17 +1,24 @@
 import { useExitValue } from "./use-exit-value";
 import { useEffect, useState, type ReactNode } from "react";
 import { IconTrendingUp, IconTrendingDown, IconX } from "@tabler/icons-react";
-import { assets, priceText, type Asset } from "./market";
+import Lab from "./lab";
+import type { LabState } from "./session";
+import { start, quoteText, priceText, type Asset } from "./market";
 import { useBinance } from "./use-binance";
 import {
   initial,
   advanceTrades,
+  advanceTicks,
+  tickAccount,
   type ReplayPrices,
   mark,
   available,
   place,
   validate,
-  fee,
+  executionAt,
+  executionPrice,
+  createAccount,
+  type ExecutionSettings,
   liquidation,
   type Order,
 } from "./trades";
@@ -20,6 +27,8 @@ import Positions, { type Quotes } from "./positions";
 
 type Side = Order["side"];
 type Props = {
+  suspended?: boolean;
+  lab: LabState;
   asset: Asset;
   price?: number;
   updated?: number;
@@ -28,10 +37,29 @@ type Props = {
 };
 const money = (n: number) => (Number.isFinite(n) ? priceText(n) : "—");
 
-function useBackground(asset: Asset, enabled: boolean) {
-  const { feed, failed } = useBinance(asset, 1, enabled);
-  if (enabled && feed && !failed)
-    return { price: feed.bars.at(-1)!.close, updated: feed.updated };
+function BackgroundFeed({
+  asset,
+  update,
+}: {
+  asset: Asset;
+  update: React.Dispatch<React.SetStateAction<Quotes>>;
+}) {
+  const { feed, failed } = useBinance(asset, 1, true);
+  useEffect(() => {
+    if (!failed && feed)
+      update((previous) => ({
+        ...previous,
+        [asset]: { price: feed.bars.at(-1)!.close, updated: feed.updated },
+      }));
+    return () =>
+      update((previous) => {
+        if (!previous[asset]) return previous;
+        const next = { ...previous };
+        delete next[asset];
+        return next;
+      });
+  }, [asset, feed, failed, update]);
+  return null;
 }
 
 export default function TradeDock({
@@ -39,30 +67,46 @@ export default function TradeDock({
   price,
   updated,
   children,
+  suspended,
   replay,
+  lab,
 }: Props) {
-  const [account, setAccount] = useState(() =>
-    replay ? { ...initial, currency: "USD" as const } : initial,
+  const [account, setAccount] = useState(
+    () =>
+      lab.restored ??
+      (lab.run?.dataset.tape
+        ? tickAccount(lab.run.dataset.tape, lab.run.capital, lab.run.execution)
+        : lab.run
+          ? createAccount(
+              lab.run.capital,
+              lab.run.scenario.source === "historical" ? "USDT" : "USD",
+              lab.run.execution,
+              start,
+            )
+          : initial),
   );
   const [processed, setProcessed] = useState(replay?.clock);
   const currency = account.currency;
   const [panel, setPanel] = useState<Side | null>(null);
   const ticket = useExitValue(panel);
   const [expanded, expand] = useState(false);
-  const needs = (symbol: Asset) =>
-    !replay &&
-    symbol !== asset &&
-    account.positions.some((p) => p.asset === symbol);
-  const quotes: Quotes = {
-    BTC: useBackground("BTC", needs("BTC")),
-    ETH: useBackground("ETH", needs("ETH")),
-    SOL: useBackground("SOL", needs("SOL")),
-  };
+  const [background, update] = useState<Quotes>({});
+  const symbols = replay
+    ? []
+    : [...new Set(account.positions.map((p) => p.asset))].filter(
+        (a) => a !== asset,
+      );
+  const quotes: Quotes = Object.fromEntries(
+    symbols.map((a) => [a, background[a]]),
+  );
   let next = account;
-  if (replay) {
-    for (const symbol of assets)
+  if (lab.run?.dataset.tape && lab.view.cursor) {
+    quotes[asset] = price ? { price, updated: null } : undefined;
+    next = advanceTicks(account, lab.run.dataset.tape, lab.view.cursor);
+  } else if (replay) {
+    for (const symbol of Object.keys(replay.prices))
       quotes[symbol] = {
-        price: replay.prices[symbol][replay.clock - 1].close,
+        price: replay.prices[symbol][lab.visible - 1].close,
         updated: null,
       };
     if (processed !== replay.clock) {
@@ -76,9 +120,13 @@ export default function TradeDock({
     }
   } else {
     quotes[asset] = price && updated ? { price, updated } : undefined;
-    for (const symbol of assets) {
+    for (const symbol of Object.keys(quotes)) {
       const quote = quotes[symbol];
-      if (quote) next = mark(next, symbol, quote.price);
+      if (quote?.updated) {
+        if (quote.updated > next.clock)
+          next = { ...next, clock: quote.updated };
+        next = mark(next, symbol, quote.price);
+      }
     }
   }
   if (next !== account) setAccount(next);
@@ -108,9 +156,19 @@ export default function TradeDock({
       </button>
     );
   }
+  if (suspended) return null;
   return (
     <>
+      {symbols.map((symbol) => (
+        <BackgroundFeed key={symbol} asset={symbol} update={update} />
+      ))}
+      {lab.page && <Lab lab={lab} account={account} quotes={quotes} />}
       <Positions
+        blocked={
+          lab.blocked ||
+          (!!lab.run?.dataset.tape &&
+            lab.view.cursor?.us === lab.run.dataset.tape.to)
+        }
         account={account}
         setAccount={setAccount}
         expanded={expanded}
@@ -146,7 +204,7 @@ export default function TradeDock({
                 <h2>
                   {ticket} {asset}/{currency}
                 </h2>
-                {/* <span>Simulated</span> */}
+                <span>Simulated</span>
                 <button
                   aria-label="Dismiss ticket"
                   onClick={() => setPanel(null)}
@@ -157,7 +215,12 @@ export default function TradeDock({
               <Ticket
                 key={asset + ticket}
                 asset={asset}
-                price={price ?? 0}
+                price={lab.blocked ? 0 : (price ?? 0)}
+                settings={executionAt(account)}
+                ended={
+                  !!lab.run &&
+                  lab.view.clock >= start + lab.run.scenario.duration
+                }
                 side={ticket}
                 currency={currency}
                 balance={available(account)}
@@ -169,7 +232,6 @@ export default function TradeDock({
                   return true;
                 }}
               />{" "}
-              {/* <p>Session only · Sampled prices · 0.05% per fill</p> */}
             </div>
           )}
         </div>
@@ -185,12 +247,16 @@ function Ticket({
   currency,
   balance,
   submit,
+  settings,
+  ended,
 }: {
   asset: Asset;
   side: Side;
   price: number;
   currency: string;
   balance: number;
+  settings: ExecutionSettings;
+  ended: boolean;
   submit: (order: Order) => boolean;
 }) {
   const [kind, setKind] = useState<Order["kind"]>("Market");
@@ -211,7 +277,13 @@ function Ticket({
     sl: sl ? Number(sl) : undefined,
     tp: tp ? Number(tp) : undefined,
   };
-  const error = validate(order, price, balance);
+  const error = ended
+    ? "Replay complete. Restart to place orders."
+    : validate(order, price, balance, settings);
+  const estimated =
+    kind === "Limit"
+      ? target
+      : executionPrice(target, side === "Long" ? 1 : -1, settings);
   const notional = Number(margin) * leverage;
   function field(label: string, value: string, set: (v: string) => void) {
     return (
@@ -244,7 +316,7 @@ function Ticket({
             aria-pressed={kind === k}
             onClick={() => {
               setKind(k);
-              setEntry(price.toFixed(2));
+              setEntry(String(price));
             }}
           >
             {k}
@@ -261,7 +333,7 @@ function Ticket({
         {field("Margin (" + currency + ")", margin, size)}
         {kind === "Market" ? (
           <label>
-            Market price<output>{price ? money(price) : "Offline"}</output>
+            Market price<output>{price ? quoteText(price) : "Offline"}</output>
           </label>
         ) : (
           field(kind + " price", entry, setEntry)
@@ -286,7 +358,7 @@ function Ticket({
           aria-label="Leverage"
           type="range"
           min="1"
-          max="20"
+          max={settings.maxLeverage}
           value={leverage}
           onChange={(e) => lever(+e.target.value)}
         />
@@ -304,12 +376,16 @@ function Ticket({
       <div className="ticket-row">
         Est. entry fee
         <strong>
-          {money(notional * fee)} {currency}
+          {money((notional * settings.feeBps) / 10000)} {currency}
         </strong>
       </div>
       <div className="ticket-row">
         Est. liquidation
-        <strong>{target > 0 ? money(liquidation(order, target)) : "—"}</strong>
+        <strong>
+          {target > 0
+            ? quoteText(liquidation(order, estimated, settings))
+            : "—"}
+        </strong>
       </div>
       {(error || stale) && (
         <div role="alert">
