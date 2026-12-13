@@ -1,0 +1,188 @@
+:root {
+  --settle: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --quick: 160ms;
+}
+
+/* Menus stay in the DOM for reversible exits, but never intercept input. */
+.popup section[inert] {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+.ticket[inert],
+.positions[inert] {
+  pointer-events: none;
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  main button,
+  main .mode {
+    transition:
+      background-color var(--quick),
+      color var(--quick),
+      border-color var(--quick),
+      box-shadow var(--quick),
+      opacity var(--quick),
+      scale var(--quick) var(--settle),
+      transform var(--quick) var(--settle);
+  }
+  main button:enabled:active,
+  main .mode:active {
+    scale: 0.96;
+    transition-duration: 65ms;
+  }
+  .symbol b,
+  .holding,
+  .ticket input,
+  .exit-fields input,
+  .holding-pnl {
+    transition:
+      background-color 200ms,
+      color 200ms,
+      border-color 200ms;
+  }
+  .popup > button svg:last-child,
+  .trade-action svg,
+  .ask-ai > svg {
+    transition: transform 230ms var(--settle);
+  }
+  .symbol > button[aria-expanded="true"] > svg,
+  .dock .popup > button[aria-expanded="true"] > svg {
+    transform: rotate(180deg);
+  }
+  .ask-ai:focus-within > svg {
+    transform: rotate(14deg) scale(1.09);
+  }
+  .popup section {
+    --offset: -6px;
+    transform-origin: top right;
+    transition:
+      opacity 140ms,
+      transform 190ms var(--settle),
+      visibility 0s;
+  }
+  .symbol section {
+    transform-origin: top left;
+  }
+  footer .popup section {
+    --offset: 6px;
+    transform-origin: bottom center;
+  }
+  .popup section[inert] {
+    transform: translateY(var(--offset)) scale(0.97);
+    transition-duration: 115ms, 125ms, 0s;
+    transition-delay: 0s, 0s, 125ms;
+  }
+  .ticket.glass {
+    transform-origin: bottom left;
+    transition:
+      transform 240ms var(--settle),
+      opacity 160ms;
+  }
+  .ticket.Short {
+    transform-origin: bottom right;
+  }
+  .ticket.glass[inert] {
+    transform: translateY(9px) scale(0.98);
+    transition-duration: 140ms;
+  }
+  @starting-style {
+    .ticket.glass {
+      opacity: 0;
+      transform: translateY(14px) scale(0.975);
+    }
+  }
+  .plot,
+  .value,
+  .waiting {
+    animation: appear 180ms ease-out backwards;
+  }
+  .waiting {
+    animation-delay: 160ms;
+  }
+  .receipt,
+  .ask-ai output,
+  .holding,
+  .exit-fields,
+  .holding [role="alert"],
+  .ticket [role="alert"],
+  .no-holdings,
+  .position-count span {
+    animation: settle-in 210ms var(--settle) backwards;
+  }
+  .play svg,
+  .picks button[aria-pressed="true"] {
+    animation: appear 150ms ease-out;
+  }
+  @media (hover: hover) {
+    .trade-action.Long:hover svg {
+      transform: translate(1px, -2px);
+    }
+    .trade-action.Short:hover svg {
+      transform: translate(1px, 2px);
+    }
+    .holding:hover {
+      border-color: #ffffff32;
+    }
+    .mode:hover {
+      background-color: #ffffff24;
+    }
+  }
+  @media (min-width: 1001px) {
+    main:not(.full):has(.positions) {
+      transition: grid-template-columns 290ms var(--settle);
+    }
+    /* Keep text from wrapping through intermediate rail widths. */
+    article.positions[data-expanded="true"] {
+      overflow-x: hidden;
+    }
+    article.positions[data-expanded="true"] > * {
+      min-width: calc(23.75vw - 2 * clamp(15px, 1.5vw, 32px) - 2px);
+      animation: appear 155ms 105ms ease-out backwards;
+    }
+    .positions[data-expanded="false"] > * {
+      animation: appear 140ms 60ms ease-out backwards;
+    }
+    .positions[data-expanded="true"] .holdings {
+      overflow-x: hidden;
+    }
+  }
+  @media (max-width: 1000px) {
+    article.positions[data-expanded="true"]:not([inert]) {
+      animation: slide-drawer 240ms var(--settle);
+    }
+    article.positions[data-expanded="true"][inert] {
+      transform: translateX(24px);
+      transition: transform 140ms ease-in, opacity 140ms;
+    }
+  }
+}
+
+@keyframes slide-drawer {
+  from {
+    transform: translateX(32px);
+    opacity: 0;
+  }
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes settle-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  main button,
+  main .dock.ask-ai {
+    transition: none;
+  }
+  main .play:hover:enabled {
+    transform: none;
+  }
+}

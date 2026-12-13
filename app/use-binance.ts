@@ -14,6 +14,14 @@ export function useBinance(asset: Asset, minutes: number, enabled: boolean) {
   const key = symbol + interval;
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [failed, setFailed] = useState("");
+  // Never reuse an earlier subscription when a market becomes active again.
+  const subscription = enabled ? key : "";
+  const [previous, remember] = useState(subscription);
+  if (previous !== subscription) {
+    remember(subscription);
+    setSnapshot(undefined);
+    setFailed("");
+  }
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();

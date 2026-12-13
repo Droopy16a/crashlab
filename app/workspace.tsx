@@ -57,14 +57,18 @@ const coins = {
   SOL: IconCurrencySolana,
 };
 
+import TradeDock from "./trade-dock";
 function AskAI() {
   const [question, setQuestion] = useState("");
   const [notice, setNotice] = useState(false);
   return (
-    <form className="dock glass ask-ai" onSubmit={(event) => {
-      event.preventDefault();
-      if (question.trim()) setNotice(true);
-    }}>
+    <form
+      className="dock glass ask-ai"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (question.trim()) setNotice(true);
+      }}
+    >
       <IconSparkles size={21} stroke={1.6} aria-hidden="true" />
       <input
         aria-label="Ask AI"
@@ -81,7 +85,9 @@ function AskAI() {
       <button aria-label="Submit question" disabled={!question.trim()}>
         <IconArrowUp />
       </button>
-      {notice && <output>AI is not connected. Your question stays here.</output>}
+      {notice && (
+        <output>AI is not connected. Your question stays here.</output>
+      )}
     </form>
   );
 }
@@ -132,7 +138,24 @@ export default function Workspace({ live }: { live: boolean }) {
   const [full, setFull] = useState(false);
   const [history, save] = useState<Drawing[][]>([[]]);
   const [index, seek] = useState(0);
-  const data = useMemo(() => (live ? [] : generate(asset)), [asset, live]);
+  const [session, setSession] = useState(0);
+  const prices = useMemo(
+    () =>
+      live
+        ? undefined
+        : {
+            BTC: generate("BTC"),
+            ETH: generate("ETH"),
+            SOL: generate("SOL"),
+          },
+    [live],
+  );
+  const data = prices?.[asset] ?? [];
+  function restart() {
+    setClock(start);
+    setSession((n) => n + 1);
+    open("");
+  }
   const { feed, failed } = useBinance(asset, interval, live);
   const quote = live ? "USDT" : "USD";
   const status = failed ? "Offline" : feed ? "Live" : "Connecting";
@@ -163,6 +186,26 @@ export default function Workspace({ live }: { live: boolean }) {
       if (!(e.target as Element).closest(".popup")) open("");
     };
     const key = (e: KeyboardEvent) => {
+      if (
+        e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        e.key.toLowerCase() === "z" &&
+        !e.defaultPrevented &&
+        !e.isComposing
+      ) {
+        if (
+          e.target instanceof HTMLElement &&
+          (e.target.isContentEditable ||
+            e.target.closest("input, textarea, select"))
+        )
+          return;
+        e.preventDefault();
+        const step = e.shiftKey ? 1 : -1;
+        seek((current) =>
+          Math.max(0, Math.min(history.length - 1, current + step)),
+        );
+      }
       if (e.key === "Escape") {
         open("");
         select("Crosshair");
@@ -175,7 +218,7 @@ export default function Workspace({ live }: { live: boolean }) {
       document.removeEventListener("pointerdown", close);
       document.removeEventListener("keydown", key);
     };
-  }, []);
+  }, [history.length]);
   return (
     <main className={full ? "full" : ""} data-asset={asset}>
       <AmbientMesh />
@@ -189,6 +232,7 @@ export default function Workspace({ live }: { live: boolean }) {
         </Link>
         <button
           title="Undo drawing"
+          aria-keyshortcuts="Control+Z"
           disabled={!index}
           onClick={() => seek(index - 1)}
         >
@@ -196,6 +240,7 @@ export default function Workspace({ live }: { live: boolean }) {
         </button>
         <button
           title="Redo drawing"
+          aria-keyshortcuts="Control+Shift+Z"
           disabled={index === history.length - 1}
           onClick={() => seek(index + 1)}
         >
@@ -203,23 +248,25 @@ export default function Workspace({ live }: { live: boolean }) {
         </button>
         <i />
         <div className="popup">
-          <button title="Settings" onClick={() => toggle("settings")}>
+          <button
+            title="Settings"
+            aria-expanded={menu === "settings"}
+            onClick={() => toggle("settings")}
+          >
             <IconSettings />
           </button>
-          {menu === "settings" && (
-            <section>
-              <strong>Chart settings</strong>
-              <button onClick={() => setGrid(!grid)}>
-                Grid lines {grid && <IconCheck />}
-              </button>
-              <button onClick={() => setVolume(!volume)}>
-                Volume {volume && <IconCheck />}
-              </button>
-              <small>
-                {live ? "Binance Spot" : "Seeded synthetic prices"} · UTC
-              </small>
-            </section>
-          )}
+          <section inert={menu !== "settings"}>
+            <strong>Chart settings</strong>
+            <button onClick={() => setGrid(!grid)}>
+              Grid lines {grid && <IconCheck />}
+            </button>
+            <button onClick={() => setVolume(!volume)}>
+              Volume {volume && <IconCheck />}
+            </button>
+            <small>
+              {live ? "Binance Spot" : "Seeded synthetic prices"} · UTC
+            </small>
+          </section>
         </div>
         <button
           title={full ? "Exit focus mode" : "Focus mode"}
@@ -248,36 +295,40 @@ export default function Workspace({ live }: { live: boolean }) {
           <IconTrash />
         </button>
       </aside>
-      <article className="glass">
+      <article className="glass chart-area">
         <nav>
           <div className="popup symbol">
-            <button onClick={() => toggle("asset")} title="Select market">
+            <button
+              aria-expanded={menu === "asset"}
+              onClick={() => toggle("asset")}
+              title="Select market"
+            >
               <b className={asset}>
                 <Coin size={23} stroke={2.4} />
               </b>
               {asset}/{quote} <IconChevronDown size={16} />
             </button>
-            {menu === "asset" && (
-              <section>
-                {assets.map((a) => (
-                  <button
-                    key={a}
-                    onClick={() => {
-                      if (a !== asset) {
-                        setAsset(a);
-                        save([[]]);
-                        seek(0);
-                      }
-                      open("");
-                    }}
-                  >
-                    {a}/{quote} {a === asset && <IconCheck />}
-                  </button>
-                ))}
-              </section>
-            )}
+            <section inert={menu !== "asset"}>
+              {assets.map((a) => (
+                <button
+                  key={a}
+                  onClick={() => {
+                    if (a !== asset) {
+                      setAsset(a);
+                      save([[]]);
+                      seek(0);
+                    }
+                    open("");
+                  }}
+                >
+                  {a}/{quote} {a === asset && <IconCheck />}
+                </button>
+              ))}
+            </section>
           </div>
-          {(full || (live && failed)) && <small>{live ? status : "Synthetic"}</small>}
+          {(full || (live && failed)) && (
+            <small>{live ? status : "Synthetic"}</small>
+          )}
           {price !== undefined && (
             <>
               <div className="value">{priceText(price)}</div>
@@ -313,20 +364,22 @@ export default function Workspace({ live }: { live: boolean }) {
               {line ? <IconChartLine /> : <IconChartCandle />}
             </button>
             <div className="popup">
-              <button title="Indicators" onClick={() => toggle("indicators")}>
+              <button
+                title="Indicators"
+                aria-expanded={menu === "indicators"}
+                onClick={() => toggle("indicators")}
+              >
                 <IconWaveSine />
                 <span>Indicators</span>
               </button>
-              {menu === "indicators" && (
-                <section>
-                  <button onClick={() => setAverage(!average)}>
-                    Moving average (20) {average && <IconCheck />}
-                  </button>
-                  <button onClick={() => setVolume(!volume)}>
-                    Volume {volume && <IconCheck />}
-                  </button>
-                </section>
-              )}
+              <section inert={menu !== "indicators"}>
+                <button onClick={() => setAverage(!average)}>
+                  Moving average (20) {average && <IconCheck />}
+                </button>
+                <button onClick={() => setVolume(!volume)}>
+                  Volume {volume && <IconCheck />}
+                </button>
+              </section>
             </div>
           </div>
         </nav>
@@ -334,7 +387,7 @@ export default function Workspace({ live }: { live: boolean }) {
           <div className="waiting">
             {failed
               ? "Binance unavailable · Retrying…"
-              : "Connecting to Binance…"}
+              : "Loading market data…"}
           </div>
         ) : (
           <Chart
@@ -352,17 +405,24 @@ export default function Workspace({ live }: { live: boolean }) {
           />
         )}
       </article>
-      <footer>
+      <TradeDock
+        key={session}
+        replay={prices ? { prices, clock } : undefined}
+        asset={asset}
+        price={failed ? undefined : price}
+        updated={feed?.updated}
+      >
         {live ? (
           <AskAI />
         ) : (
-          <div className="dock glass">
+          <div className="dock glass replay-controls">
             <strong className="synthetic">Synthetic</strong>
             <button
-              title="Restart replay"
+              title="Restart replay and reset simulated account"
+              aria-label="Restart replay"
               onClick={() => {
                 play(false);
-                setClock(start);
+                restart();
               }}
             >
               <IconRestore />
@@ -371,7 +431,7 @@ export default function Workspace({ live }: { live: boolean }) {
               className="play"
               title={running ? "Pause" : "Play replay"}
               onClick={() => {
-                if (clock === end) setClock(start);
+                if (clock === end) restart();
                 play(!running);
               }}
             >
@@ -390,24 +450,26 @@ export default function Workspace({ live }: { live: boolean }) {
               <IconPlayerSkipForwardFilled size={17} />
             </button>
             <div className="popup">
-              <button title="Replay speed" onClick={() => toggle("speed")}>
+              <button
+                title="Replay speed"
+                aria-expanded={menu === "speed"}
+                onClick={() => toggle("speed")}
+              >
                 {speed}x <IconChevronDown size={14} />
               </button>
-              {menu === "speed" && (
-                <section>
-                  {[0.5, 1, 2, 5, 10].map((n) => (
-                    <button
-                      key={n}
-                      onClick={() => {
-                        setSpeed(n);
-                        open("");
-                      }}
-                    >
-                      {n}x {n === speed && <IconCheck />}
-                    </button>
-                  ))}
-                </section>
-              )}
+              <section inert={menu !== "speed"}>
+                {[0.5, 1, 2, 5, 10].map((n) => (
+                  <button
+                    key={n}
+                    onClick={() => {
+                      setSpeed(n);
+                      open("");
+                    }}
+                  >
+                    {n}x {n === speed && <IconCheck />}
+                  </button>
+                ))}
+              </section>
             </div>
             <i />
             <time>
@@ -420,8 +482,8 @@ export default function Workspace({ live }: { live: boolean }) {
               <span>{timeText(clock)} UTC</span>
             </time>
           </div>
-        )}
-      </footer>
+        )}{" "}
+      </TradeDock>
     </main>
   );
 }

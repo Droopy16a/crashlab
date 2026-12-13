@@ -1,0 +1,299 @@
+.trade-dock {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  width: min(100%, 740px);
+  position: relative;
+}
+.trade-dock .ask-ai {
+  flex: 1;
+  min-width: 0;
+}
+.Long {
+  --accent: #83e5c1;
+}
+.Short {
+  --accent: #ff998b;
+}
+.trade-action,
+.manage {
+  height: 54px;
+  padding: 0 24px;
+  font-size: 15px;
+  font-weight: 600;
+  min-width: 124px;
+  border-radius: 32px;
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, #16151580);
+}
+.trade-action:hover:enabled,
+.trade-action[aria-expanded="true"],
+.manage:hover:enabled,
+.ticket .confirm:hover:enabled {
+  color: #191817;
+  background: var(--accent);
+}
+.ticket.glass,
+.receipt.glass {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  background:
+    linear-gradient(135deg, #ffffff16, #ffffff03 52%, #ffffff0b), #11121bc2;
+  border: 1px solid #ffffff30;
+  border-top-color: #ffffff52;
+  box-shadow:
+    inset 0 1px 0 #ffffff17,
+    inset 1px 0 0 #ffffff09,
+    0 20px 60px #08071050;
+  border-radius: 28px;
+  padding: 16px 24px;
+  max-width: 100%;
+}
+@supports (backdrop-filter: blur(1px)) {
+  .ticket.glass,
+  .receipt.glass {
+    background-color: rgb(16 17 26 / 44%);
+    backdrop-filter: blur(24px) saturate(155%);
+  }
+}
+.ticket.glass {
+  --space: clamp(14px, calc(5dvh - 24px), 24px);
+  width: 418px;
+  padding: var(--space) clamp(18px, 3vw, 28px);
+  max-height: calc(100dvh - 114px);
+  overflow: auto;
+  scrollbar-width: thin;
+  color: #fff9f3d9;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.ticket.Long {
+  left: 0;
+}
+.ticket.Short {
+  right: 0;
+}
+.ticket-row,
+.pair,
+.picks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: clamp(12px, 1.65dvh, 17px);
+}
+.ticket > .ticket-row:first-child,
+.ticket .ticket-row:has(+ .confirm) {
+  margin-bottom: calc(var(--space) * 1.25);
+}
+.ticket > .ticket-row:first-child span {
+  padding: 5px 10px;
+  border-radius: 20px;
+  background: #ffffff0d;
+  font-size: 11px;
+}
+.ticket > .ticket-row:first-child button {
+  margin-inline: -10px -8px;
+}
+.ticket .pair + .ticket-row {
+  border-top: 1px solid #ffffff24;
+  margin-top: var(--space);
+  padding-top: var(--space);
+}
+.ticket h2 {
+  color: var(--accent);
+  font-size: 19px;
+  letter-spacing: -0.4px;
+  margin: 0 auto 0 0;
+}
+.ticket strong {
+  color: #fff9f3;
+  font-weight: 550;
+}
+.ticket p {
+  margin: 15px 0 0;
+  text-align: center;
+  font-size: 12px;
+}
+.ticket label,
+.picks button {
+  flex: 1;
+  min-width: 0;
+}
+.ticket input[type="number"],
+.ticket output,
+.picks {
+  display: flex;
+  align-items: center;
+  color: #fff9f3;
+  background: #ffffff0e;
+  border: 1px solid #ffffff20;
+  box-shadow: inset 0 1px 1px #ffffff08;
+  border-radius: 14px;
+  width: 100%;
+  padding: 0 12px;
+  height: clamp(42px, 5dvh, 48px);
+  font: inherit;
+  margin-top: 9px;
+}
+.ticket input::placeholder {
+  color: #ffffff88;
+}
+.ticket input[type="number"] {
+  background: #08081124;
+}
+.ticket input[type="number"]:hover {
+  border-color: #ffffff44;
+}
+.ticket input:focus {
+  outline: 1px solid var(--accent);
+}
+.ticket input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+  margin: 0 0 var(--space);
+  cursor: pointer;
+}
+.ticket .picks {
+  gap: 2px;
+  padding: 3px;
+  margin: 0 0 var(--space);
+  border-radius: 24px;
+}
+.picks button {
+  height: 100%;
+}
+.ticket .picks button[aria-pressed="true"] {
+  background: #ffffff24;
+  box-shadow:
+    inset 0 1px #ffffff21,
+    0 2px 6px #0001;
+}
+.ticket .pair + .picks {
+  height: 38px;
+  background: #08081114;
+}
+.ticket .confirm {
+  width: 100%;
+  height: 48px;
+  background: var(--accent);
+  color: #171717;
+  font-size: 15px;
+  font-weight: 650;
+}
+.ticket .confirm:hover:enabled {
+  filter: brightness(1.1);
+}
+.ticket [role="alert"] {
+  color: #ffb6ab;
+  margin: 10px 0;
+}
+@media (max-width: 660px) {
+  .trade-dock {
+    gap: 6px;
+  }
+  .trade-action,
+  .manage {
+    height: 46px;
+    padding: 0 11px;
+    font-size: 13px;
+    min-width: 0;
+    gap: 4px;
+  }
+  .trade-action svg {
+    width: 16px;
+  }
+  .trade-dock .ask-ai {
+    height: 46px;
+    padding: 0 5px 0 12px;
+    gap: 4px;
+  }
+  .trade-dock .ask-ai > svg {
+    display: none;
+  }
+  .trade-dock .ask-ai input {
+    font-size: 14px;
+  }
+  .trade-dock .ask-ai output {
+    inset-inline: -65px;
+  }
+  .ticket.glass {
+    max-height: calc(100dvh - 96px);
+    padding-inline: 18px;
+  }
+  .ticket h2 {
+    font-size: 16px;
+  }
+  .ticket .ticket-row {
+    gap: 10px;
+  }
+  .ticket p {
+    font-size: 11px;
+  }
+}
+@media (max-width: 390px) {
+  .trade-action svg {
+    display: none;
+  }
+  .manage {
+    max-width: 47%;
+  }
+}
+footer:has(.trade-dock),
+.trade-dock {
+  min-width: 0;
+}
+.trade-dock .dock.ask-ai {
+  width: 0;
+  flex: 1 1 0;
+}
+@media (max-width: 660px) {
+  .trade-dock .dock.ask-ai {
+    padding: 0 5px 0 12px;
+  }
+}
+.trade-dock:has(.replay-controls) {
+  width: min(100%, 810px);
+}
+@media (min-width: 661px) and (max-width: 890px) {
+  .trade-dock:has(.replay-controls) {
+    gap: 8px;
+  }
+  .replay-controls.dock {
+    gap: 2px;
+    padding-inline: 8px;
+  }
+  .trade-dock:has(.replay-controls) .trade-action {
+    min-width: 92px;
+    padding-inline: 10px;
+  }
+  .replay-controls time span {
+    display: block;
+    margin: 3px 0 0;
+  }
+}
+@media (max-width: 660px) {
+  main:not(.full):has(.replay-controls) {
+    grid-template-rows: 66px minmax(0, 1fr) 60px 126px;
+  }
+  .trade-dock:has(.replay-controls) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
+  }
+  .replay-controls {
+    grid-column: 1/-1;
+    grid-row: 2;
+    justify-content: center;
+    justify-self: center;
+    max-width: 100%;
+  }
+  .trade-dock:has(.replay-controls) .ticket {
+    max-height: calc(100dvh - 146px);
+  }
+  .trade-dock:has(.replay-controls) .receipt {
+    justify-self: center;
+  }
+}

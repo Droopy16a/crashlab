@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "@fontsource-variable/inter/index.css";
 import "./globals.css";
+import "./motion.css";
 
 export const metadata: Metadata = {
   title: "MarketCrashLab · Markets",
@@ -19,3 +20,4 @@ export default function RootLayout({
     </html>
   );
 }
+
