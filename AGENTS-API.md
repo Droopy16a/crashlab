@@ -1,6 +1,6 @@
 # Local Agent Lab
 
-Start the local app with `npm run dev -- --hostname 127.0.0.1`. The external interface runs synthetic simulations only. It has no exchange credentials or order transport. The benchmark tool remains available through MCP and REST.
+Start the local app with `npm run dev -- --hostname 127.0.0.1`. The training endpoint runs synthetic simulations. The MCP live tool shares the open Live markets account. It has no exchange credentials or order transport. The benchmark tool remains available through MCP and REST.
 
 Use one local server process. Session IDs are random bearer tokens and should stay private. The server stores up to eight environments in memory for 30 minutes of inactivity each. A restart, code reload or different server worker can lose a session. This development service has no user authentication. Keep it on loopback.
 
@@ -82,3 +82,23 @@ Agent Lab counts one MCP connection per initialized stdio bridge, regardless of 
 The workspace `.mcp.json` launches the bridge from the project root. In VS Code, use **MCP: List Servers** and select **marketcrashlab**. If the client does not discover the workspace file, add a stdio server with command `node` and the absolute path to `scripts/agent-mcp.mjs` as its argument.
 
 Running the script by hand opens a waiting bridge. A client must send initialize and then the initialized notification or a tool discovery or invocation request. Waiting bridges are shown separately in Agent Lab. Restart bridges after updating the script.
+
+## Shared Live markets
+
+Restart the MCP bridge to discover the **live** tool. Keep one Live markets tab open on the local server. The first tab polling the server owns agent execution. Its shared simulated balance, positions and attribution reset when you reload or leave the page. A different tab can take over after six seconds of inactivity. Only connect trusted agents, since they can see account positions and spend available virtual margin.
+
+Call **live** with one of these argument objects. No training session token is used.
+
+```json
+{"action":"watch","asset":"ETH"}
+{"action":"read","asset":"BTC"}
+{"action":"long","asset":"ETH","margin":100,"leverage":2}
+{"action":"short","asset":"SOL","margin":50}
+{"action":"close","id":1}
+```
+
+Use an uppercase base symbol for a Binance Spot USDT pair. Both watch and read update the agent's focus and return the latest trade price, exchange timestamp and available bid and ask, shared balance, available margin, positions and recent exits. Market orders accept optional absolute tp and sl prices. Only positions marked mine can be closed by this connection. The user can manage every position, including those left by disconnected agents.
+
+Requests run in sequence in the browser using the same streamed quotes and simulation engine as manual trades. If a call times out, inspect positions before retrying. Delivery can succeed even when the acknowledgement is lost. No exchange order is submitted.
+
+Live agent orders share the same simulated depth as the user. Read the returned positions to confirm actual margin. A partially filled market order cancels excess size. The position reports requestedMargin and impactBps. A close can settle in several records linked by orderId. Check exitReason on remaining positions before attempting another close.

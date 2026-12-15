@@ -1,3 +1,4 @@
+import { freshBook, sweep, type Liquidity } from "./liquidity";
 import { useExitValue } from "./use-exit-value";
 import { useState, type Dispatch, type SetStateAction } from "react";
 import {
@@ -23,10 +24,18 @@ import {
 } from "./trades";
 import "./positions.css";
 
-type Quote = { price: number; updated: number | null };
+type Quote = {
+  bid?: number;
+  ask?: number;
+  exchangeTime?: number;
+  price: number;
+  updated: number | null;
+};
 export type Quotes = Partial<Record<Asset, Quote | undefined>>;
 type Setter = Dispatch<SetStateAction<Account>>;
 type Props = {
+  owners?: import("./live").Owners;
+  focus?: string;
   account: Account;
   blocked: boolean;
   quotes: Quotes;
@@ -36,6 +45,8 @@ type Props = {
 };
 
 export function Holding({
+  book,
+  owner,
   currency,
   p,
   quote,
@@ -43,6 +54,8 @@ export function Holding({
   blocked,
   setAccount,
 }: {
+  book?: Liquidity;
+  owner?: string;
   currency: string;
   p: Position;
   quote?: Quote;
@@ -55,6 +68,11 @@ export function Holding({
   const [sl, stop] = useState("");
   const [stale, warn] = useState(false);
   const price = quote?.price;
+  const quantity = p.entry ? (p.margin * p.leverage) / p.entry : 0;
+  const preview =
+    mode === "close" && book && quantity
+      ? sweep(book, p.side === "Short", quantity, true)
+      : undefined;
   const pnl = p.entry && price ? profit(p, price, settings) : undefined;
   const exits = {
     tp: tp ? Number(tp) : undefined,
@@ -72,12 +90,15 @@ export function Holding({
       return;
     }
     if (error || !setAccount) return;
+    const now = Date.now();
     setAccount((a) =>
       !p.entry
         ? cancel(a, p.id)
         : mode === "edit"
           ? updateExits(a, p.id, exits, price!)
-          : mark(a, p.asset, price!, p.id),
+          : a.books && !freshBook(a.books[p.asset], now)
+            ? { ...a, result: "Waiting for fresh depth · retry close" }
+            : mark(a, p.asset, price!, p.id),
     );
     setMode(null);
   }
@@ -110,8 +131,37 @@ export function Holding({
         )}
       </div>
       <dl>
+        {owner && (
+          <>
+            <dt>Opened by</dt>
+            <dd
+              style={{
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+              title={owner}
+            >
+              {owner}
+            </dd>
+          </>
+        )}
         <dt>{p.entry ? "Entry" : "Order price"}</dt>
         <dd>{quoteText(p.entry ?? p.target)}</dd>
+        {p.impactBps !== undefined && (
+          <>
+            <dt>Entry impact</dt>
+            <dd>{p.impactBps.toFixed(2)} bps</dd>
+            {p.requestedMargin &&
+            p.margin < p.requestedMargin - 1e-8 &&
+            !p.exitReason ? (
+              <>
+                <dt>Filled</dt>
+                <dd>{((100 * p.margin) / p.requestedMargin).toFixed(2)}%</dd>
+              </>
+            ) : null}
+          </>
+        )}
         <dt>Market</dt>
         <dd>{price ? quoteText(price) : "Offline"}</dd>
         <dt>Size · {currency}</dt>
@@ -130,6 +180,18 @@ export function Holding({
             <dd>{p.tp ? quoteText(p.tp) : "—"}</dd>
             <dt>Stop loss</dt>
             <dd>{p.sl ? quoteText(p.sl) : "—"}</dd>
+          </>
+        )}
+        {preview && (
+          <>
+            <dt>Est. avg. exit</dt>
+            <dd>{preview.average ? quoteText(preview.average) : "—"}</dd>
+            <dt>Fillable now</dt>
+            <dd>{((100 * preview.quantity) / quantity).toFixed(2)}%</dd>
+            <dt>Depth impact</dt>
+            <dd>
+              {preview.average ? preview.impact.toFixed(2) + " bps" : "—"}
+            </dd>
           </>
         )}
       </dl>
@@ -159,11 +221,13 @@ export function Holding({
       )}
       {mode === "close" && (
         <p>
-          {p.entry
-            ? p.entryTradeId !== undefined
-              ? "Request a close on eligible future trades?"
-              : "Close this position at the latest sampled price?"
-            : "Cancel this pending order?"}
+          {preview
+            ? "Close against visible depth? Any remaining size will keep trying to exit."
+            : p.entry
+              ? p.entryTradeId !== undefined
+                ? "Request a close on eligible future trades?"
+                : "Close this position at the latest simulated market price?"
+              : "Cancel this pending order?"}
         </p>
       )}
       {(error || stale) && (
@@ -230,6 +294,8 @@ export function Holding({
 }
 
 export default function Positions({
+  owners,
+  focus,
   account,
   quotes,
   blocked,
@@ -238,8 +304,11 @@ export default function Positions({
   expand,
 }: Props) {
   const visible = !!useExitValue(expanded ? true : null, "(max-width: 1000px)");
-  const count = account.positions.length;
-  const open = account.positions.filter((p) => p.entry).length;
+  const positions = account.positions.filter(
+    (p) => !focus || owners?.[p.id]?.id === focus,
+  );
+  const count = positions.length;
+  const open = positions.filter((p) => p.entry).length;
   const pending = count - open;
   const Toggle = expanded
     ? IconLayoutSidebarRightCollapse
@@ -304,8 +373,16 @@ export default function Positions({
           </div>
           {count ? (
             <div className="holdings">
-              {account.positions.map((p) => (
+              {positions.map((p) => (
                 <Holding
+                  book={account.books?.[p.asset]}
+                  owner={
+                    owners
+                      ? owners[p.id]
+                        ? owners[p.id].name + " #" + owners[p.id].id.slice(0, 6)
+                        : "You"
+                      : undefined
+                  }
                   key={p.id}
                   currency={account.currency}
                   p={p}
@@ -320,12 +397,17 @@ export default function Positions({
             <div className="no-holdings">
               <IconBriefcase size={32} stroke={1.4} />
               <strong>No open positions</strong>
-              <p>Choose Long or Short to simulate a trade.</p>
+              <p>
+                {focus
+                  ? "Waiting for this agent to trade."
+                  : "Choose Long or Short to simulate a trade."}
+              </p>
             </div>
           )}
           <div className="position-balance">
             <span>
-              <IconWallet size={18} /> Simulated balance
+              <IconWallet size={18} />{" "}
+              {owners ? "Shared balance" : "Simulated balance"}
             </span>
             <strong>
               {priceText(account.balance)} {account.currency}

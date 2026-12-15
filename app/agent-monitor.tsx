@@ -189,6 +189,9 @@ export function AgentPositions({ run }: { run?: AgentActivity }) {
           )}
           <div className="watch-account">
             <div>
+              Balance<strong>{priceText(state.balance)} USD</strong>
+            </div>
+            <div>
               Equity<strong>{priceText(state.equity)} USD</strong>
             </div>
             <div>

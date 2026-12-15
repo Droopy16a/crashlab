@@ -80,6 +80,7 @@ export function createRun(
       duplicate: signal.duplicate,
       deliveries: signal.deliveries,
       equity,
+      balance: account.balance,
       available: available(account),
       side: active?.side ?? null,
       pending: account.positions.some((p) => !p.entry),

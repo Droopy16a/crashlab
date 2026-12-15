@@ -1,3 +1,4 @@
+import { useBook } from "./use-binance";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   IconBook,
@@ -85,7 +86,7 @@ export default function Lab({ lab, account, quotes }: Input) {
       <div className="lab-inner">
         <div className="lab-top">
           <div>
-            {tabs.slice(run ? 0 : 3).map((tab) => {
+            {tabs.slice(run ? 0 : 2).map((tab) => {
               const SymbolIcon = symbols[tab];
               return (
                 <button
@@ -110,7 +111,9 @@ export default function Lab({ lab, account, quotes }: Input) {
           {run && page === "Sessions" && (
             <Sessions run={run} lab={lab} account={account} />
           )}
-          {run && page === "Agent Lab" && <ExternalAgents watch={lab.watch} />}
+          {page === "Agent Lab" && (
+            <ExternalAgents live={!run} watch={lab.watch} />
+          )}
           {page === "Portfolio" && (
             <Report account={account} lab={lab} quotes={quotes} />
           )}
@@ -621,7 +624,13 @@ function Sessions({
   );
 }
 
-function ExternalAgents({ watch }: { watch: LabState["watch"] }) {
+function ExternalAgents({
+  live,
+  watch,
+}: {
+  live: boolean;
+  watch: LabState["watch"];
+}) {
   const [agents, setAgents] = useState<Client[]>([]);
 
   const [count, setCount] = useState<number | null>();
@@ -660,6 +669,12 @@ function ExternalAgents({ watch }: { watch: LabState["watch"] }) {
     <div className="agent-presence">
       <div>
         <h2>External agents</h2>
+        {live && (
+          <p>
+            Agents using the live tool share your simulated balance. Follow one
+            to see its market and positions.
+          </p>
+        )}
         <div role="status" data-connected={!!count}>
           <strong>{count ?? "—"}</strong>
           <span>
@@ -682,7 +697,9 @@ function ExternalAgents({ watch }: { watch: LabState["watch"] }) {
                   {agent.tool ? "Last tool · " + agent.tool : "Connected"}
                 </small>
               </div>
-              <button onClick={() => watch(agent)}>View activity</button>
+              <button onClick={() => watch(agent)}>
+                {live ? "View agent" : "View activity"}
+              </button>
             </div>
           </div>
         ))}
@@ -964,43 +981,8 @@ function Report({ lab, account, quotes }: Input) {
 type Levels = [number, number][];
 function Book({ lab, account, quotes }: Input) {
   const asset = lab.view.asset;
-  const [book, setBook] = useState<{ asks: Levels; bids: Levels }>();
-  const [error, setError] = useState(false);
   const { run } = lab;
-  useEffect(() => {
-    if (run) return;
-    const ctrl = new AbortController();
-    let timer: number;
-    async function refresh() {
-      try {
-        const res = await fetch(
-          "https://data-api.binance.vision/api/v3/depth?symbol=" +
-            asset +
-            "USDT&limit=10",
-          {
-            cache: "no-store",
-            signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(8000)]),
-          },
-        );
-        if (!res.ok) throw Error();
-        const data = await res.json();
-        const levels = (v: string[][]): Levels =>
-          v.map(([p, q]) => [Number(p), Number(q)]);
-        if (!ctrl.signal.aborted) {
-          setBook({ asks: levels(data.asks), bids: levels(data.bids) });
-          setError(false);
-        }
-      } catch {
-        if (!ctrl.signal.aborted) setError(true);
-      }
-      if (!ctrl.signal.aborted) timer = window.setTimeout(refresh, 5000);
-    }
-    void refresh();
-    return () => {
-      ctrl.abort();
-      clearTimeout(timer);
-    };
-  }, [asset, run]);
+  const { book, error, streaming } = useBook(asset, !run);
   const mid = quotes[asset]?.price;
   const settings = executionAt(account);
   const model = (side: number): Levels =>
@@ -1016,7 +998,9 @@ function Book({ lab, account, quotes }: Input) {
       <p>
         {run
           ? "Illustrative levels from the simulated spread and depth. Fills use aggregate capacity."
-          : "Binance Spot · Top 10 levels · Refreshes every five seconds"}
+          : streaming
+            ? "Binance Spot · Top 10 levels · 100 ms"
+            : "Binance Spot · Top 10 levels · REST"}
       </p>
       {error || lab.blocked ? (
         <p>Depth unavailable</p>
@@ -1051,7 +1035,7 @@ function Book({ lab, account, quotes }: Input) {
                   <h3>
                     {side === "bids" ? "Bids" : "Asks"} · {asset}
                   </h3>
-                  {data[side].map(([price, q], i) => (
+                  {data[side].slice(0, 10).map(([price, q], i) => (
                     <div
                       key={i}
                       style={{ backgroundSize: (q / max) * 100 + "% 100%" }}
@@ -1070,7 +1054,17 @@ function Book({ lab, account, quotes }: Input) {
             })}
           </div>
           <p>
-            Spread {quoteText(data.asks[0][0] - data.bids[0][0])}{" "}
+            {!run && book?.bid && book.ask && (
+              <>
+                Bid {quoteText(book.bid)} · Ask {quoteText(book.ask)} ·{" "}
+              </>
+            )}{" "}
+            Spread{" "}
+            {quoteText(
+              !run && book?.bid && book.ask
+                ? book.ask - book.bid
+                : data.asks[0][0] - data.bids[0][0],
+            )}{" "}
             {account.currency}
           </p>
         </>

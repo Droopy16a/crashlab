@@ -5,6 +5,7 @@ import {
   IconActivity,
   IconFlask,
   IconRobot,
+  IconX,
   IconChartPie,
   IconBook,
   IconArrowUp,
@@ -64,6 +65,9 @@ import {
   type LabPage,
 } from "./session";
 import { observe, marketEvents } from "./scenarios";
+import type { Client } from "./agent-monitor";
+import type { Activity, liveMarkers } from "./live";
+import { useExitValue } from "./use-exit-value";
 import TradeDock from "./trade-dock";
 function AskAI({
   bars,
@@ -245,8 +249,58 @@ import {
   useAgentMonitor,
 } from "./agent-monitor";
 import { useBinance } from "./use-binance";
+const botColors = [
+  "ff8066",
+  "ffb454",
+  "e1cf55",
+  "a0d867",
+  "54d69c",
+  "48cfc6",
+  "51c6ed",
+  "739cff",
+  "a18aff",
+  "cc83fa",
+  "ee7cca",
+  "fa7596",
+];
+
+function agentColor(id: string) {
+  return botColors[parseInt(id.slice(0, 4), 16) % botColors.length];
+}
+
 export default function Workspace({ live }: { live: boolean }) {
-  const [asset, setAsset] = useState<Asset>("BTC");
+  const [ownAsset, setAsset] = useState<Asset>("BTC");
+  const [focus, follow] = useState<Client>();
+  const [clients, connect] = useState<Client[]>([]);
+  const [events, publish] = useState<Record<string, Activity>>({});
+  const [points, markers] = useState<ReturnType<typeof liveMarkers>>([]);
+  const [issue, setIssue] = useState("");
+  const tabAgent = useExitValue(focus ?? null);
+  const event = tabAgent && events[tabAgent.id];
+  const asset = (focus && event?.asset) ?? ownAsset;
+  useEffect(() => {
+    if (!live) return;
+    let stopped = false,
+      timer: number;
+    async function refresh() {
+      try {
+        const res = await fetch("/api/mcp-presence", { cache: "no-store" });
+        if (res.ok) {
+          const { agents } = await res.json();
+          if (!stopped) connect(agents);
+        }
+      } catch {
+      } finally {
+        if (!stopped) timer = window.setTimeout(refresh, 2000);
+      }
+    }
+    void refresh();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [live]);
+
   const [interval, setPeriod] = useState(15);
   const [minute, setClock] = useState(start);
   const [cursor, move] = useState<Cursor>();
@@ -266,8 +320,8 @@ export default function Workspace({ live }: { live: boolean }) {
   const replayIndex = useState(0);
   const agentHistory = useState<Drawing[][]>([[]]);
   const agentIndex = useState(0);
-  const [history, save] = watching ? agentHistory : replayHistory;
-  const [index, seek] = watching ? agentIndex : replayIndex;
+  const [history, save] = watching || focus ? agentHistory : replayHistory;
+  const [index, seek] = watching || focus ? agentIndex : replayIndex;
   const [session, setSession] = useState(0);
   const [run, setRun] = useState<Run | undefined>(() =>
     live ? undefined : defaultRun(),
@@ -311,15 +365,16 @@ export default function Workspace({ live }: { live: boolean }) {
   }
   function chooseMarket(a: string) {
     setSearching(false);
-    if (a === asset) return;
+    follow(undefined);
+    if (a === ownAsset) return;
     if (run && (!prices?.[a]?.length || tape)) {
       requestAsset(a);
       show("CrashLab");
       return;
     }
     setAsset(a);
-    save([[]]);
-    seek(0);
+    replayHistory[1]([[]]);
+    replayIndex[1](0);
   }
   function show(next: LabPage | null) {
     if (next !== "CrashLab") requestAsset(undefined);
@@ -353,7 +408,8 @@ export default function Workspace({ live }: { live: boolean }) {
       play(false);
       agentHistory[1]([[]]);
       agentIndex[1](0);
-      monitor.watch(agent);
+      if (live) follow(agent);
+      else monitor.watch(agent);
     },
     page,
     requestedAsset,
@@ -378,7 +434,13 @@ export default function Workspace({ live }: { live: boolean }) {
   }
   const { feed, failed } = useBinance(asset, interval, live);
   const quote = live || run?.scenario.source === "historical" ? "USDT" : "USD";
-  const status = failed ? "Offline" : feed ? "Live" : "Connecting";
+  const status = failed
+    ? "Reconnecting"
+    : feed
+      ? feed.streaming
+        ? "Live"
+        : "REST"
+      : "Connecting";
   const chartAsset = observed?.state.asset ?? asset;
   const price = watching
     ? observed?.state.price
@@ -509,6 +571,37 @@ export default function Workspace({ live }: { live: boolean }) {
           </button>
         ) : (
           <>
+            {live && (
+              <>
+                <div className="collaborators">
+                  {clients.slice(0, 4).map((c) => (
+                    <button
+                      key={c.id}
+                      title={"View agent · " + c.name + " #" + c.id.slice(0, 6)}
+                      aria-pressed={focus?.id === c.id}
+                      style={
+                        {
+                          "--bot-color": "#" + agentColor(c.id),
+                          backgroundImage: `url("https://api.dicebear.com/11.x/bottts/svg?seed=${c.id.slice(0, 12)}&baseColor=${agentColor(c.id)}")`,
+                        } as React.CSSProperties
+                      }
+                      onClick={() => {
+                        if (focus?.id === c.id) follow(undefined);
+                        else lab.watch(c);
+                      }}
+                    />
+                  ))}
+                </div>
+                <button
+                  className="lab-link"
+                  title="Agent Lab"
+                  onClick={() => show("Agent Lab")}
+                >
+                  <IconRobot />
+                  <span>Agents · {clients.length}</span>
+                </button>
+              </>
+            )}
             {run && (
               <>
                 <button
@@ -603,7 +696,48 @@ export default function Workspace({ live }: { live: boolean }) {
           <IconTrash />
         </button>
       </aside>
-      <article className="glass chart-area">
+      <article
+        data-leaving={!!tabAgent && !focus}
+        className={tabAgent ? "glass chart-area following" : "glass chart-area"}
+        style={
+          tabAgent
+            ? ({
+                "--bot-color": "#" + agentColor(tabAgent.id),
+              } as React.CSSProperties)
+            : undefined
+        }
+      >
+        {live && (tabAgent || issue) && (
+          <div className="live-follow" inert={!!tabAgent && !focus}>
+            <IconRobot size={16} />
+            <span key={tabAgent?.id}>
+              {issue ||
+                (tabAgent && (
+                  <>
+                    Following{" "}
+                    <strong>
+                      {tabAgent.name} #{tabAgent.id.slice(0, 6)}
+                    </strong>{" "}
+                    ·{" "}
+                    {!clients.some((c) => c.id === tabAgent.id)
+                      ? "Disconnected"
+                      : (event?.error ??
+                        event?.action ??
+                        "Waiting for activity")}
+                  </>
+                ))}
+            </span>
+            {tabAgent && (
+              <button
+                aria-label="Stop following"
+                title="Stop following"
+                onClick={() => follow(undefined)}
+              >
+                <IconX size={16} />
+              </button>
+            )}
+          </div>
+        )}
         <nav>
           <div className="popup symbol">
             <button
@@ -624,9 +758,10 @@ export default function Workspace({ live }: { live: boolean }) {
               {!watching && <IconChevronDown size={16} />}
             </button>
           </div>
-          {!watching && (full || (live && failed)) && (
-            <small>{live ? status : sourceLabel(run)}</small>
-          )}
+          {!watching &&
+            (full || (live && (failed || (feed && !feed.streaming)))) && (
+              <small>{live ? status : sourceLabel(run)}</small>
+            )}
           {price !== undefined && (
             <>
               <div className="value">{quoteText(price)}</div>
@@ -685,6 +820,12 @@ export default function Workspace({ live }: { live: boolean }) {
         </nav>
         {watching && observed && (
           <div className="agent-strip">
+            <span
+              className="agent-balance"
+              title="Starting capital plus realized P&L"
+            >
+              Balance <strong>{priceText(observed.state.balance)} USD</strong>
+            </span>
             <span>
               Synthetic · {marketEvents[observed.event]} · Seed {observed.seed}{" "}
               {observed.state.status}
@@ -733,11 +874,19 @@ export default function Workspace({ live }: { live: boolean }) {
           </div>
         ) : (
           <Chart
-            key={observed?.id ?? session}
-            markers={observed?.markers}
+            key={[
+              observed?.id ?? session,
+              chartAsset,
+              observed?.interval ?? interval,
+            ].join("-")}
+            markers={focus ? points : observed?.markers}
             live={live}
             data={observed?.bars ?? feed?.bars ?? data}
-            clock={observed?.state.visible ?? visible + (current ? 1 : 0)}
+            clock={
+              live
+                ? (feed?.bars.at(-1)?.time ?? 0) + interval
+                : (observed?.state.visible ?? visible + (current ? 1 : 0))
+            }
             source={watching ? "Agent replay" : sourceLabel(run)}
             offset={observed?.offset ?? offset}
             interval={observed?.interval ?? interval}
@@ -758,6 +907,11 @@ export default function Workspace({ live }: { live: boolean }) {
         </>
       )}
       <TradeDock
+        room={
+          live
+            ? { focus, follow, publish, markers, status: setIssue }
+            : undefined
+        }
         suspended={watching}
         key={session}
         lab={lab}

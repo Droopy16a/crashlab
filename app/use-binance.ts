@@ -1,102 +1,195 @@
 import { useEffect, useState } from "react";
 import { epoch, type Candle, type Asset } from "./market";
+import {
+  appendPrint,
+  listen,
+  request,
+  levels,
+  type Book,
+  type Frame,
+} from "./binance-stream";
 
 type Snapshot = {
   key: string;
   bars: Candle[];
   change: number;
   updated: number;
+  streaming: boolean;
 };
-
 export function useBinance(asset: Asset, minutes: number, enabled: boolean) {
-  const symbol = asset + "USDT";
-  const interval = minutes >= 60 ? minutes / 60 + "h" : minutes + "m";
-  const key = symbol + interval;
+  const symbol = asset + "USDT",
+    interval = minutes >= 60 ? minutes / 60 + "h" : minutes + "m",
+    key = symbol + interval;
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [failed, setFailed] = useState("");
-  // Never reuse an earlier subscription when a market becomes active again.
-  const subscription = enabled ? key : "";
-  const [previous, remember] = useState(subscription);
-  if (previous !== subscription) {
-    remember(subscription);
-    setSnapshot(undefined);
-    setFailed("");
-  }
   useEffect(() => {
     if (!enabled) return;
-    const controller = new AbortController();
-    let timer: number;
-    async function poll() {
-      let delay = 5000;
-      const signal = AbortSignal.any([
-        controller.signal,
-        AbortSignal.timeout(8000),
-      ]);
-      async function request(path: string) {
-        const res = await fetch(
-          "https://data-api.binance.vision/api/v3/" + path,
-          { signal, cache: "no-store" },
-        );
-        if (!res.ok) {
-          if ([418, 429].includes(res.status))
-            delay = Math.max(
-              60000,
-              Number(res.headers.get("Retry-After") || 0) * 1000,
-            );
-          throw new Error("Market unavailable");
-        }
-        return res.json();
+    const ctrl = new AbortController();
+    let timer: number,
+      bars: Candle[] | undefined,
+      frame: Frame | undefined,
+      seen = -1,
+      loading = false;
+    let lastKline: Candle | undefined, received: Candle | undefined;
+    function refresh() {
+      if (!bars || !frame?.last) return;
+      const { last, open, streaming, candles } = frame;
+      const candle = candles.get(interval);
+      if (
+        candle &&
+        candle.bar !== lastKline &&
+        candle.id >= seen &&
+        candle.id <= last.id &&
+        candle.bar.time >= bars.at(-1)!.time
+      ) {
+        lastKline = candle.bar;
+        bars = [
+          ...(lastKline.time === bars.at(-1)!.time
+            ? bars.slice(0, -1)
+            : bars.slice(-259)),
+          lastKline,
+        ];
+        seen = candle.id;
       }
+      for (const p of frame.prints) {
+        if (p.id <= seen) continue;
+        bars = appendPrint(bars, minutes, p);
+        seen = p.id;
+      }
+      if (last.id > seen) {
+        bars = appendPrint(bars, minutes, { ...last, qty: 0 });
+        seen = last.id;
+      }
+      setSnapshot({
+        key,
+        bars,
+        change: open ? (last.price / open - 1) * 100 : 0,
+        updated: last.time - frame.offset,
+        streaming,
+      });
+      setFailed(frame.failed ? key : "");
+    }
+    async function load() {
+      if (loading) return;
+      loading = true;
       try {
-        const [rows, ticker] = await Promise.all([
-          request(
-            "klines?symbol=" + symbol + "&interval=" + interval + "&limit=260",
-          ),
-          request("ticker/24hr?symbol=" + symbol),
-        ]);
-        const bars: Candle[] = rows.map(([t, o, h, l, c, v]: number[]) => ({
-          time: (Number(t) - epoch) / 60000,
-          open: Number(o),
-          high: Number(h),
-          low: Number(l),
-          close: Number(c),
-          volume: Number(v),
+        const rows = await request(
+          "klines?symbol=" + symbol + "&interval=" + interval + "&limit=260",
+          ctrl.signal,
+        );
+        if (ctrl.signal.aborted) return;
+        const next: Candle[] = rows.map(([t, o, h, l, c, v]: number[]) => ({
+          time: (t - epoch) / 60000,
+          open: +o,
+          high: +h,
+          low: +l,
+          close: +c,
+          volume: +v,
         }));
-        const change = Number(ticker.priceChangePercent);
-        const updated = Number(ticker.closeTime);
-        const last = bars.at(-1);
         if (
-          !last ||
-          ticker.symbol !== symbol ||
-          !Number.isFinite(change + updated) ||
-          Math.abs(Date.now() - updated) > 30000 ||
-          Math.abs(updated - (epoch + last.time * 60000)) >
-            minutes * 60000 + 10000 ||
-          bars.some(
+          !next.length ||
+          next.some(
             (b, i) =>
               !Object.values(b).every(Number.isFinite) ||
-              (i > 0 && b.time !== bars[i - 1].time + minutes),
-          )
+              b.close <= 0 ||
+              (i > 0 && b.time !== next[i - 1].time + minutes),
+          ) ||
+          Math.abs(
+            Date.now() +
+              (frame?.offset ?? 0) -
+              (epoch + next.at(-1)!.time * 60000),
+          ) >
+            minutes * 60000 + 30000
         )
-          throw new Error("Invalid or delayed snapshot");
-        if (!controller.signal.aborted) {
-          setSnapshot({ key, bars, change, updated });
-          setFailed("");
+          throw Error();
+        bars = next;
+        seen = -1;
+        lastKline = undefined;
+        refresh();
+      } catch (e) {
+        if (!ctrl.signal.aborted) {
+          setFailed(key);
+          timer = window.setTimeout(
+            load,
+            e instanceof Error && e.message === "rate" ? 60000 : 5000,
+          );
         }
-      } catch {
-        if (!controller.signal.aborted) setFailed(key);
-        delay = Math.max(delay, 10000);
+      } finally {
+        loading = false;
       }
-      if (!controller.signal.aborted) timer = window.setTimeout(poll, delay);
     }
-    void poll();
+    void load();
+    const off = listen(asset, (next) => {
+      const previous = frame;
+      frame = next;
+      if (next.failed) setFailed(key);
+      if (previous?.failed && !next.failed && bars) void load();
+      if (
+        previous &&
+        previous.last === next.last &&
+        previous.streaming === next.streaming &&
+        previous.failed === next.failed &&
+        previous.open === next.open &&
+        received === next.candles.get(interval)?.bar
+      )
+        return;
+      received = next.candles.get(interval)?.bar;
+      refresh();
+    });
     return () => {
-      controller.abort();
+      off();
+      ctrl.abort();
       clearTimeout(timer);
     };
-  }, [enabled, key, minutes, symbol, interval]);
+  }, [asset, enabled, interval, key, minutes, symbol]);
   return {
-    feed: snapshot?.key === key ? snapshot : undefined,
+    feed: enabled && snapshot?.key === key ? snapshot : undefined,
     failed: failed === key,
   };
+}
+
+export function useBook(asset: string, enabled: boolean) {
+  const [state, set] = useState<{
+    asset: string;
+    book?: Book;
+    error?: boolean;
+    streaming?: boolean;
+  }>();
+  useEffect(() => {
+    if (!enabled) return;
+    const ctrl = new AbortController();
+    let current: Book | undefined, timer: number;
+    async function fallback() {
+      if (current || ctrl.signal.aborted) return;
+      try {
+        const data = await request(
+          "depth?symbol=" + asset + "USDT&limit=10",
+          ctrl.signal,
+        );
+        if (!current && !ctrl.signal.aborted)
+          set({ asset, book: levels(data) });
+      } catch {
+        if (!current && !ctrl.signal.aborted) set({ asset, error: true });
+      }
+      if (!current && !ctrl.signal.aborted)
+        timer = window.setTimeout(fallback, 5000);
+    }
+    const off = listen(asset, ({ book }) => {
+      if (current === book) return;
+      current = book;
+      clearTimeout(timer);
+      if (book) set({ asset, book, streaming: true });
+      else {
+        set({ asset, error: true });
+        void fallback();
+      }
+    });
+    if (!current) void fallback();
+    return () => {
+      off();
+      ctrl.abort();
+      clearTimeout(timer);
+    };
+  }, [asset, enabled]);
+  return state?.asset === asset ? state : { asset };
 }

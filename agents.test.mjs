@@ -112,7 +112,7 @@ test("MCP negotiation and tool discovery through stdio", () => {
   assert.equal(init.result.protocolVersion, "2025-06-18");
   assert.deepEqual(
     list.result.tools.map((tool) => tool.name),
-    ["create", "read", "step", "export", "delete", "benchmark"],
+    ["live", "create", "read", "step", "export", "delete", "benchmark"],
   );
 });
 import { GET as activity } from "./app/api/agents/route.ts";
@@ -183,11 +183,15 @@ test("agent chart uses only visible candles and actual executions at every inter
   assert.equal(before.bars.at(-1).time, start - 1);
   run.step("long", 4);
   const open = run.activity(15);
+  assert.equal(open.state.balance, 10000);
+  assert.ok(open.state.available < open.state.balance);
   assert.equal(open.positions[0].side, "Long");
   assert.equal(open.markers[0].price, open.positions[0].entry);
   assert.equal(open.bars.at(-1).close, prices.BTC[start + 3].close);
   run.step("flatten", 2);
   const closed = run.activity();
+  assert.equal(closed.state.balance, 10000 + closed.closed[0].pnl);
+  assert.equal(closed.state.balance, closed.state.equity);
   assert.deepEqual(closed.positions, []);
   assert.deepEqual(
     closed.markers.map((m) => m.kind),

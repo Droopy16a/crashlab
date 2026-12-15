@@ -49,7 +49,21 @@ export default function Chart({
 }: Options) {
   const ref = useRef<SVGSVGElement>(null);
   const [{ width, height }, resize] = useState({ width: 0, height: 0 });
-  const [zoom, setZoom] = useState(1);
+  const [zoom, setZoom] = useState<number>();
+  const [anchor, pan] = useState<number>();
+  const [scale, shift] = useState<{ top: number; unit: number }>();
+  const drag = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    left: number;
+    top: number;
+    unit: number;
+    dx: number;
+    first: number;
+    limit: number;
+  } | null>(null);
+  const [moving, move] = useState(false);
   const [hover, setHover] = useState<Point>();
   const [draft, setDraft] = useState<Drawing>();
   useEffect(() => {
@@ -59,40 +73,81 @@ export default function Chart({
   }, []);
   const compact = width < 600;
   const h = Math.max(10, height - 36);
-  const count = Math.round((compact ? 44 : 120) * zoom);
+  const prepared = live || !!markers;
+  const first = prepared
+    ? data[0].time
+    : Math.floor(offset / interval) * interval - offset;
+  const total = prepared
+    ? data.length
+    : Math.ceil((clock + offset) / interval) - Math.floor(offset / interval);
+  const count = Math.min(total, zoom ?? (compact ? 44 : 120));
+  const padding = (n: number) => Math.min(compact ? 2 : 6, n * 0.06);
+  const limit = total - count;
+  const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max));
+  const left = anchor === undefined ? limit : (anchor - first) / interval;
+  // Clamp data reads only. The viewport can move beyond either end.
+  const start = clamp(Math.floor(left), total),
+    end = clamp(Math.ceil(left + count + padding(count)), total);
+  const from = Math.max(0, start - 19);
   const series =
-    live || markers
-      ? data.slice(-count - 19)
-      : aggregate(data, clock, interval, count + 19, offset);
-  const bars = series.slice(-count);
-  const last = bars.at(-1)!;
+    start === end
+      ? []
+      : prepared
+        ? data.slice(from, end)
+        : aggregate(
+            data,
+            Math.min(clock, first + end * interval),
+            interval,
+            end - from,
+            offset,
+          );
+  const bars = series.slice(start - from);
+  const last = prepared ? data.at(-1)! : data[clock - 1];
   const lw = last.close < 100 ? 91 : compact ? 65 : 87;
   const w = Math.max(10, width - lw - 3);
-  const dx = w / (bars.length + (compact ? 2 : 6));
-  const x = (time: number) => ((time - bars[0].time) / interval + 0.5) * dx;
+  const dx = w / (count + padding(count));
+  const origin = first + left * interval;
+  const x = (time: number) => ((time - origin) / interval + 0.5) * dx;
+  function position(index: number, max: number, base = first) {
+    pan(Math.abs(index - max) < 1e-6 ? undefined : base + index * interval);
+  }
   const trades =
-    markers?.filter((m) => m.time >= bars[0].time && m.time < clock) ?? [];
+    markers?.filter(
+      (m) =>
+        bars.length > 0 &&
+        m.time >= bars[0].time &&
+        m.time < Math.min(clock, first + end * interval),
+    ) ?? [];
+  const range = bars.length ? bars : [left < 0 ? data[0] : last];
   const low = Math.min(
-    ...bars.map((b) => b.low),
+    ...range.map((b) => b.low),
     ...trades.map((m) => m.price),
   );
   const high = Math.max(
-    ...bars.map((b) => b.high),
+    ...range.map((b) => b.high),
     ...trades.map((m) => m.price),
   );
   const maxVol = Math.max(1e-8, ...bars.map((b) => b.volume));
-  const unit =
+  const autoUnit =
     Math.max(1e-10, high * 1e-7, high - low) / (h * (volume ? 0.69 : 0.84));
-  const y = (price: number) => h * 0.08 + (high - price) / unit;
+  const unit = scale?.unit ?? autoUnit;
+  const middle = (high + low) / 2;
+  const top = scale
+    ? Math.min(
+        middle + h * unit * 0.8,
+        Math.max(middle + h * unit * 0.2, scale.top),
+      )
+    : high + h * 0.08 * unit;
+  const y = (price: number) => (top - price) / unit;
   const step = unit * Math.max(55, h / 9);
   const factor = 10 ** Math.floor(Math.log10(step));
   const tick = [1, 2, 2.5, 4, 5, 10].find((n) => n * factor >= step)! * factor;
   const levels = Array.from(
     { length: 12 },
-    (_, i) => (Math.floor((high + h * 0.08 * unit) / tick) - i) * tick,
+    (_, i) => (Math.floor(top / tick) - i) * tick,
   ).filter((p) => y(p) < h - 4);
   const stride =
-    interval === 240
+    interval === 240 && dx < 12
       ? compact
         ? 12
         : 24
@@ -106,35 +161,85 @@ export default function Chart({
   function point(e: PointerEvent<SVGSVGElement>) {
     const rect = e.currentTarget.getBoundingClientRect();
     return {
-      time: bars[0].time + ((e.clientX - rect.left) / dx - 0.5) * interval,
-      price: high - (e.clientY - rect.top - h * 0.08) * unit,
+      time: origin + ((e.clientX - rect.left) / dx - 0.5) * interval,
+      price: top - (e.clientY - rect.top) * unit,
     };
   }
   const selected =
-    hover && bars[Math.round((hover.time - bars[0].time) / interval)];
+    hover &&
+    bars.length > 0 &&
+    bars[Math.round((hover.time - bars[0].time) / interval)];
 
   return (
     <svg
       ref={ref}
       className="plot"
+      aria-description="Scroll to zoom, drag with Crosshair to pan, double-click to reset"
       aria-label={
         live
           ? "Binance price and volume chart"
           : source + " price and volume chart"
       }
-      onWheel={(e) =>
-        setZoom((z) =>
-          Math.min(2, Math.max(0.4, z * (e.deltaY > 0 ? 1.12 : 0.89))),
-        )
-      }
+      style={{ cursor: moving ? "grabbing" : "crosshair", overflow: "hidden" }}
+      onDoubleClick={() => {
+        if (tool === "Crosshair") {
+          setZoom(undefined);
+          pan(undefined);
+          shift(undefined);
+          setHover(undefined);
+        }
+      }}
+      onWheel={(e) => {
+        if (e.ctrlKey || drag.current || !e.deltaY) return;
+        const ratio = clamp(
+          (e.clientX - e.currentTarget.getBoundingClientRect().left) / w,
+          1,
+        );
+        const next = Math.min(
+          total,
+          Math.max(5, Math.round(count * (e.deltaY > 0 ? 1.18 : 0.84))),
+        );
+        if (next === count) return;
+        const index =
+          left + ratio * (count + padding(count) - next - padding(next));
+        position(index, total - next);
+        setZoom(next);
+        shift(undefined);
+        setHover(undefined);
+      }}
       onPointerDown={(e) => {
-        if (e.button !== 0 || tool === "Crosshair") return;
+        if (e.button !== 0 || !e.isPrimary) return;
         e.currentTarget.setPointerCapture(e.pointerId);
+        if (tool === "Crosshair") {
+          drag.current = {
+            id: e.pointerId,
+            x: e.clientX,
+            y: e.clientY,
+            left,
+            top,
+            unit,
+            dx,
+            first,
+            limit,
+          };
+          move(true);
+          setHover(undefined);
+          return;
+        }
         const p = point(e);
         if (tool === "Horizontal line") add({ mode: tool, points: [p] });
         else setDraft({ mode: tool, points: [p] });
       }}
       onPointerMove={(e) => {
+        const d = drag.current;
+        if (d) {
+          if (e.pointerId !== d.id) return;
+          const dy = e.clientY - d.y;
+          position(d.left - (e.clientX - d.x) / d.dx, d.limit, d.first);
+          if (Math.abs(dy) > 4 || scale)
+            shift({ top: d.top + dy * d.unit, unit: d.unit });
+          return;
+        }
         const p = point(e);
         setHover(p);
         if (draft)
@@ -145,6 +250,11 @@ export default function Chart({
           });
       }}
       onPointerLeave={() => setHover(undefined)}
+      onLostPointerCapture={() => {
+        drag.current = null;
+        move(false);
+        setDraft(undefined);
+      }}
       onPointerCancel={() => setDraft(undefined)}
       onPointerUp={(e) => {
         if (draft && draft.points.length > 1) add(draft);
@@ -164,110 +274,120 @@ export default function Chart({
               )}
             </g>
           ))}
-          {bars.map((b) => {
-            const cx = x(b.time),
-              vol = (h * 0.15 * b.volume) / maxVol,
-              bw = dx * 0.72;
-            const label =
-              interval >= 60 || timeText(b.time + offset) === "00:00"
-                ? dateAt(b.time + offset).toLocaleDateString("en-US", {
-                    month: "short",
-                    day: "numeric",
-                    timeZone: "UTC",
-                    ...(interval === 60
-                      ? { hour: "2-digit", hourCycle: "h23" }
-                      : {}),
-                  })
-                : timeText(b.time + offset);
-            return (
-              <g key={b.time} fill={color(b)}>
-                {((b.time + offset) / interval) % stride === 0 && cx > 20 && (
-                  <>
-                    {grid && <line x1={cx} x2={cx} y2={h} className="grid" />}
-                    <text x={cx} y={h + 24}>
-                      {label}
-                    </text>
-                  </>
-                )}
-                {volume && (
-                  <rect
-                    x={cx - bw / 2}
-                    y={h - vol}
-                    width={bw}
-                    height={vol}
-                    opacity=".42"
-                    rx="1"
-                  />
-                )}
-                {!line && (
-                  <>
-                    <line
-                      x1={cx}
-                      x2={cx}
-                      y1={y(b.high)}
-                      y2={y(b.low)}
-                      stroke={color(b)}
-                      strokeWidth="1.2"
-                    />
+          <svg width={w} height={height} overflow="hidden">
+            {bars.map((b) => {
+              const cx = x(b.time),
+                vol = (h * 0.15 * b.volume) / maxVol,
+                bw = dx * 0.72;
+              const label =
+                interval >= 60 || timeText(b.time + offset) === "00:00"
+                  ? dateAt(b.time + offset).toLocaleDateString("en-US", {
+                      month: "short",
+                      day: "numeric",
+                      timeZone: "UTC",
+                      ...(interval === 60 || (interval === 240 && stride < 6)
+                        ? { hour: "2-digit", hourCycle: "h23" }
+                        : {}),
+                    })
+                  : timeText(b.time + offset);
+              return (
+                <g key={b.time} fill={color(b)}>
+                  {((b.time + offset) / interval) % stride === 0 && cx > 20 && (
+                    <>
+                      {grid && <line x1={cx} x2={cx} y2={h} className="grid" />}
+                      <text x={cx} y={h + 24}>
+                        {label}
+                      </text>
+                    </>
+                  )}
+                  {volume && (
                     <rect
                       x={cx - bw / 2}
+                      y={h - vol}
                       width={bw}
-                      y={y(Math.max(b.open, b.close))}
-                      height={Math.max(1.4, Math.abs(b.open - b.close) / unit)}
-                      rx=".8"
+                      height={vol}
+                      opacity=".42"
+                      rx="1"
                     />
-                  </>
-                )}
-              </g>
-            );
-          })}
-          {line && (
-            <polyline
-              points={bars.map((b) => x(b.time) + "," + y(b.close)).join(" ")}
-              fill="none"
-              stroke={up}
-              strokeWidth="2"
-            />
+                  )}
+                  {!line && (
+                    <>
+                      <line
+                        x1={cx}
+                        x2={cx}
+                        y1={y(b.high)}
+                        y2={y(b.low)}
+                        stroke={color(b)}
+                        strokeWidth="1.2"
+                      />
+                      <rect
+                        x={cx - bw / 2}
+                        width={bw}
+                        y={y(Math.max(b.open, b.close))}
+                        height={Math.max(
+                          1.4,
+                          Math.abs(b.open - b.close) / unit,
+                        )}
+                        rx=".8"
+                      />
+                    </>
+                  )}
+                </g>
+              );
+            })}
+            {line && (
+              <polyline
+                points={bars.map((b) => x(b.time) + "," + y(b.close)).join(" ")}
+                fill="none"
+                stroke={up}
+                strokeWidth="2"
+              />
+            )}
+            {average && (
+              <polyline
+                points={series
+                  .map((b, i) =>
+                    i < 19 || b.time < bars[0].time
+                      ? ""
+                      : x(b.time) +
+                        "," +
+                        y(
+                          series
+                            .slice(i - 19, i + 1)
+                            .reduce((s, c) => s + c.close, 0) / 20,
+                        ),
+                  )
+                  .join(" ")}
+                stroke="#ffce88"
+                fill="none"
+                strokeWidth="1.6"
+              />
+            )}
+          </svg>
+          {cy >= 0 && cy <= h && (
+            <>
+              {" "}
+              <line
+                x2={w}
+                y1={cy}
+                y2={cy}
+                stroke={color(last)}
+                strokeDasharray="4 4"
+                opacity=".8"
+              />
+              <rect
+                x={w}
+                y={cy - 13}
+                width={lw}
+                height="26"
+                rx="6"
+                fill={color(last)}
+              />
+              <text className="price" x={w + lw / 2} y={cy + 4}>
+                {priceText(last.close)}
+              </text>
+            </>
           )}
-          {average && (
-            <polyline
-              points={series
-                .map((b, i) =>
-                  i < 19 || b.time < bars[0].time
-                    ? ""
-                    : x(b.time) +
-                      "," +
-                      y(
-                        series
-                          .slice(i - 19, i + 1)
-                          .reduce((s, c) => s + c.close, 0) / 20,
-                      ),
-                )
-                .join(" ")}
-              stroke="#ffce88"
-              fill="none"
-              strokeWidth="1.6"
-            />
-          )}
-          <line
-            x2={w}
-            y1={cy}
-            y2={cy}
-            stroke={color(last)}
-            strokeDasharray="4 4"
-            opacity=".8"
-          />
-          <rect
-            x={w}
-            y={cy - 13}
-            width={lw}
-            height="26"
-            rx="6"
-            fill={color(last)}
-          />
-          <text className="price" x={w + lw / 2} y={cy + 4}>
-            {priceText(last.close)}
-          </text>
           <svg width={w} height={h}>
             {trades.map((m) => {
               const time =

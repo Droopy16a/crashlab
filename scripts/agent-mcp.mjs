@@ -33,6 +33,23 @@ function tool(name, description, properties, required = []) {
 }
 const tools = [
   tool(
+    "live",
+    "Join the open Live markets tab on the user's shared simulated USDT account. Watch or read a market, place a simulated market order with explicit margin, or close your own position by id. Supply asset (base symbol e.g. ETH) except for close. Your focus is visible to the user.",
+    {
+      action: {
+        type: "string",
+        enum: ["read", "watch", "long", "short", "close"],
+      },
+      asset: { type: "string" },
+      id: { type: "integer" },
+      margin: { type: "number", minimum: 1 },
+      leverage: { type: "integer", minimum: 1 },
+      tp: { type: "number" },
+      sl: { type: "number" },
+    },
+    ["action"],
+  ),
+  tool(
     "create",
     "Create an isolated synthetic trading simulation.",
     environment,
@@ -164,16 +181,22 @@ for await (const line of createInterface({
     }
     lastTool = spec.name;
     try {
-      const response = await fetch("http://127.0.0.1:" + port + "/api/agents", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-mcp-bridge": bridgeId,
+      const response = await fetch(
+        "http://127.0.0.1:" +
+          port +
+          (spec.name === "live" ? "/api/live" : "/api/agents"),
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-mcp-name": encodeURIComponent(clientName),
+            "x-mcp-bridge": bridgeId,
+          },
+          body: JSON.stringify({ ...args, op: spec.name }),
+          redirect: "error",
+          signal: AbortSignal.timeout(30000),
         },
-        body: JSON.stringify({ ...args, op: spec.name }),
-        redirect: "error",
-        signal: AbortSignal.timeout(30000),
-      });
+      );
       const data = await response.json();
       if (spec.name === "benchmark" && response.ok) {
         for (const report of data) delete report.trajectory;

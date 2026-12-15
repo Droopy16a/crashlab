@@ -514,6 +514,16 @@
   padding: 0 4px 10px;
   gap: 6px;
 }
+.agent-balance {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.agent-balance strong {
+  color: #fffaf5;
+  font-size: 14px;
+  font-weight: 600;
+  margin-left: 4px;
+}
 .watch-key {
   justify-content: center;
   gap: 20px;
@@ -661,4 +671,160 @@
 }
 .agent-controls .dock {
   width: auto;
+}
+.collaborators {
+  display: flex;
+  padding-left: 6px;
+}
+main .collaborators button:enabled {
+  background: color-mix(in srgb, var(--bot-color) 27%, #151316) center / 94%
+    no-repeat;
+  border: 2px solid color-mix(in srgb, var(--bot-color) 70%, #211e21);
+  margin-left: -4px;
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 50%;
+}
+main .collaborators button:hover,
+main .collaborators button[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--bot-color) 72%, white);
+  z-index: 1;
+}
+
+/* Leave the top edge open exactly where the raised tab joins the glass. */
+article.chart-area.following {
+  --tab-width: 440px;
+  --agent-color: color-mix(in srgb, var(--bot-color) 72%, white);
+  --edge: color-mix(in srgb, var(--agent-color) 85%, transparent);
+  position: relative;
+  margin-top: 20px;
+  border-color: transparent;
+  box-shadow: 0 10px 35px #1207021f;
+}
+.chart-area.following::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+  border-radius: inherit;
+  border: 1px solid var(--edge);
+  mask:
+    linear-gradient(black 0 0) center top / min(var(--tab-width), 100% - 62px)
+      1px no-repeat,
+    linear-gradient(black 0 0);
+  mask-composite: exclude;
+}
+.live-follow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12px;
+  padding: 4px 10px;
+}
+.chart-area.following .live-follow {
+  position: absolute;
+  bottom: calc(100% + 1px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(var(--tab-width), 100% - 60px);
+  height: 32px;
+  padding: 5px 12px 0 18px;
+  border: 1px solid var(--edge);
+  border-bottom: 0;
+  border-radius: 26px 26px 0 0;
+  background: inherit;
+}
+.live-follow > svg,
+.live-follow strong {
+  color: var(--agent-color);
+  flex-shrink: 0;
+}
+.live-follow span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.live-follow button {
+  min-width: 26px;
+  height: 26px;
+  padding: 0;
+}
+.live-follow button svg {
+  width: 15px;
+}
+@media (max-width: 1000px), (max-height: 640px) {
+  article.chart-area.following {
+    margin-top: 32px;
+  }
+}
+.full article.chart-area.following {
+  margin-top: 32px;
+}
+@media (max-width: 660px) {
+  main:has(.following) article.positions[data-expanded="true"] {
+    margin-top: 33px;
+  }
+  .live-follow {
+    font-size: 11px;
+    gap: 5px;
+  }
+}
+@media (max-width: 850px) {
+  .collaborators {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  article.chart-area {
+    transition:
+      margin-top 260ms var(--settle),
+      border-color 150ms;
+  }
+  .chart-area.following::before,
+  .following .live-follow {
+    transition:
+      border-color 300ms,
+      opacity 200ms,
+      scale 260ms var(--settle);
+  }
+  .following .live-follow {
+    transform-origin: bottom center;
+  }
+  .following .live-follow > svg {
+    transition: color 300ms;
+  }
+  .following .live-follow span {
+    animation: agent-label-in 220ms var(--settle);
+  }
+  article.chart-area.following[data-leaving="true"] {
+    margin-top: 0;
+    transition-duration: 150ms;
+  }
+  .following[data-leaving="true"]::before,
+  .following .live-follow[inert] {
+    opacity: 0;
+    transition-duration: 140ms;
+  }
+  .following .live-follow[inert] {
+    scale: 1 0.1;
+  }
+  @starting-style {
+    .following::before,
+    .following .live-follow {
+      opacity: 0;
+    }
+    .following .live-follow {
+      scale: 1 0.1;
+    }
+  }
+}
+@keyframes agent-label-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
 }

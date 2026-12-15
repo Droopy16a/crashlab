@@ -1,17 +1,19 @@
+import { freshBook, sweep, type Liquidity } from "./liquidity";
+import { useLiveAgents, type Collaboration } from "./use-live-agents";
 import { useExitValue } from "./use-exit-value";
 import { useEffect, useState, type ReactNode } from "react";
 import { IconTrendingUp, IconTrendingDown, IconX } from "@tabler/icons-react";
 import Lab from "./lab";
 import type { LabState } from "./session";
 import { start, quoteText, priceText, type Asset } from "./market";
-import { useBinance } from "./use-binance";
+import { listen, advanceLive } from "./binance-stream";
 import {
   initial,
   advanceTrades,
   advanceTicks,
   tickAccount,
   type ReplayPrices,
-  mark,
+  type Account,
   available,
   place,
   validate,
@@ -27,6 +29,7 @@ import Positions, { type Quotes } from "./positions";
 
 type Side = Order["side"];
 type Props = {
+  room?: Collaboration;
   suspended?: boolean;
   lab: LabState;
   asset: Asset;
@@ -37,36 +40,54 @@ type Props = {
 };
 const money = (n: number) => (Number.isFinite(n) ? priceText(n) : "—");
 
-function BackgroundFeed({
+function LiveFeed({
   asset,
   update,
+  setAccount,
 }: {
-  asset: Asset;
+  asset: string;
   update: React.Dispatch<React.SetStateAction<Quotes>>;
+  setAccount: React.Dispatch<React.SetStateAction<Account>>;
 }) {
-  const { feed, failed } = useBinance(asset, 1, true);
   useEffect(() => {
-    if (!failed && feed)
-      update((previous) => ({
-        ...previous,
-        [asset]: { price: feed.bars.at(-1)!.close, updated: feed.updated },
-      }));
-    return () =>
-      update((previous) => {
-        if (!previous[asset]) return previous;
-        const next = { ...previous };
+    let last = -1,
+      blocked = false;
+    const off = listen(asset, (frame) => {
+      const { failed } = frame;
+      const now = Date.now();
+      setAccount((a) => advanceLive(a, asset, frame, now));
+      if (last === frame.last?.id && blocked === failed) return;
+      last = frame.last?.id ?? -1;
+      blocked = failed;
+      const quote =
+        frame.last && !failed
+          ? {
+              price: frame.last.price,
+              updated: frame.last.time - frame.offset,
+              exchangeTime: frame.last.time,
+              bid: frame.book?.bid ?? frame.book?.bids[0][0],
+              ask: frame.book?.ask ?? frame.book?.asks[0][0],
+            }
+          : undefined;
+      update((prev) => ({ ...prev, [asset]: quote }));
+    });
+    return () => {
+      off();
+      update((prev) => {
+        const next = { ...prev };
         delete next[asset];
         return next;
       });
-  }, [asset, feed, failed, update]);
+    };
+  }, [asset, update, setAccount]);
   return null;
 }
-
 export default function TradeDock({
   asset,
   price,
   updated,
   children,
+  room,
   suspended,
   replay,
   lab,
@@ -83,7 +104,7 @@ export default function TradeDock({
               lab.run.execution,
               start,
             )
-          : initial),
+          : { ...initial, books: {} }),
   );
   const [processed, setProcessed] = useState(replay?.clock);
   const currency = account.currency;
@@ -119,17 +140,27 @@ export default function TradeDock({
       setProcessed(replay.clock);
     }
   } else {
-    quotes[asset] = price && updated ? { price, updated } : undefined;
-    for (const symbol of Object.keys(quotes)) {
-      const quote = quotes[symbol];
-      if (quote?.updated) {
-        if (quote.updated > next.clock)
-          next = { ...next, clock: quote.updated };
-        next = mark(next, symbol, quote.price);
-      }
-    }
+    quotes[asset] = background[asset];
   }
   if (next !== account) setAccount(next);
+  const { owners, target } = useLiveAgents(
+    room,
+    next,
+    asset,
+    { ...background, ...quotes },
+    setAccount,
+  );
+  if (target && target !== asset && !symbols.includes(target)) {
+    symbols.push(target);
+  }
+  const [following, follow] = useState<string>();
+  if (following !== room?.focus?.id) {
+    follow(room?.focus?.id);
+    if (room?.focus) {
+      expand(true);
+      setPanel(null);
+    }
+  }
   const fresh = () =>
     !!replay || (!!updated && Math.abs(Date.now() - updated) < 30000);
   useEffect(() => {
@@ -159,11 +190,18 @@ export default function TradeDock({
   if (suspended) return null;
   return (
     <>
-      {symbols.map((symbol) => (
-        <BackgroundFeed key={symbol} asset={symbol} update={update} />
+      {(replay ? [] : [asset, ...symbols]).map((symbol) => (
+        <LiveFeed
+          setAccount={setAccount}
+          key={symbol}
+          asset={symbol}
+          update={update}
+        />
       ))}
       {lab.page && <Lab lab={lab} account={account} quotes={quotes} />}
       <Positions
+        owners={room ? owners : undefined}
+        focus={room?.focus?.id}
         blocked={
           lab.blocked ||
           (!!lab.run?.dataset.tape &&
@@ -214,6 +252,8 @@ export default function TradeDock({
               </div>
               <Ticket
                 key={asset + ticket}
+                live={!replay}
+                book={account.books?.[asset]}
                 asset={asset}
                 price={lab.blocked ? 0 : (price ?? 0)}
                 settings={executionAt(account)}
@@ -225,8 +265,31 @@ export default function TradeDock({
                 currency={currency}
                 balance={available(account)}
                 submit={(order) => {
-                  if (!panel || !price || !fresh()) return false;
-                  setAccount((a) => place(a, order, price));
+                  if (
+                    !panel ||
+                    !price ||
+                    !fresh() ||
+                    (!replay &&
+                      (!quotes[asset] ||
+                        !freshBook(account.books?.[asset], Date.now())))
+                  )
+                    return false;
+                  setAccount((a) =>
+                    place(
+                      replay
+                        ? a
+                        : {
+                            ...a,
+                            clock: Math.max(
+                              a.clock,
+                              quotes[asset]?.exchangeTime ?? 0,
+                            ),
+                          },
+                      order,
+                      quotes[asset]?.price ?? price,
+                    ),
+                  );
+                  if (room?.focus) room.follow(undefined);
                   setPanel(null);
                   expand(true);
                   return true;
@@ -241,6 +304,8 @@ export default function TradeDock({
 }
 
 function Ticket({
+  live,
+  book,
   asset,
   side,
   price,
@@ -257,6 +322,8 @@ function Ticket({
   balance: number;
   settings: ExecutionSettings;
   ended: boolean;
+  live: boolean;
+  book?: Liquidity;
   submit: (order: Order) => boolean;
 }) {
   const [kind, setKind] = useState<Order["kind"]>("Market");
@@ -277,13 +344,23 @@ function Ticket({
     sl: sl ? Number(sl) : undefined,
     tp: tp ? Number(tp) : undefined,
   };
-  const error = ended
-    ? "Replay complete. Restart to place orders."
-    : validate(order, price, balance, settings);
+  const preview =
+    live && kind === "Market"
+      ? sweep(book, side === "Long", order.margin * leverage)
+      : undefined;
+  const error =
+    live && !book?.active
+      ? "Waiting for fresh depth"
+      : preview && !preview.quantity && order.margin > 0
+        ? "No visible liquidity"
+        : ended
+          ? "Replay complete. Restart to place orders."
+          : validate(order, price, balance, settings);
   const estimated =
-    kind === "Limit"
+    preview?.average ||
+    (kind === "Limit"
       ? target
-      : executionPrice(target, side === "Long" ? 1 : -1, settings);
+      : executionPrice(target, side === "Long" ? 1 : -1, settings));
   const notional = Number(margin) * leverage;
   function field(label: string, value: string, set: (v: string) => void) {
     return (
@@ -376,7 +453,8 @@ function Ticket({
       <div className="ticket-row">
         Est. entry fee
         <strong>
-          {money((notional * settings.feeBps) / 10000)} {currency}
+          {money(((preview?.cost ?? notional) * settings.feeBps) / 10000)}{" "}
+          {currency}
         </strong>
       </div>
       <div className="ticket-row">
@@ -387,6 +465,22 @@ function Ticket({
             : "—"}
         </strong>
       </div>
+      {preview && preview.quantity > 0 && (
+        <>
+          <div className="ticket-row">
+            Est. avg. fill<strong>{quoteText(preview.average)}</strong>
+          </div>
+          <div className="ticket-row">
+            Depth impact<strong>{preview.impact.toFixed(2)} bps</strong>
+          </div>
+          {preview.cost < notional - 1e-8 && (
+            <div role="status">
+              Only {money(preview.cost)} USDT visible · unfilled remainder
+              cancels
+            </div>
+          )}
+        </>
+      )}
       {(error || stale) && (
         <div role="alert">
           {error || "Quote expired. Retry after the next update."}
