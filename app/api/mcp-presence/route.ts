@@ -1,3 +1,4 @@
+import { archives, identify, bridgeHash, disconnect } from "../../journal.ts";
 import { createHash } from "node:crypto";
 const clients = new Map<
   string,
@@ -27,7 +28,12 @@ export function GET(request: Request) {
       : [],
   );
   return Response.json(
-    { count: agents.length, waiting: clients.size - agents.length, agents },
+    {
+      count: agents.length,
+      waiting: clients.size - agents.length,
+      agents,
+      archives: archives(),
+    },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -48,13 +54,18 @@ export async function POST(request: Request) {
   } catch {
     return new Response(null, { status: 400 });
   }
-  if (request.headers.get("x-mcp-disconnect") === "1") clients.delete(id);
-  else
+  if (request.headers.get("x-mcp-disconnect") === "1") {
+    clients.delete(id);
+    disconnect(bridgeHash(id));
+  } else {
+    if (request.headers.get("x-mcp-state") !== "waiting")
+      identify(bridgeHash(id), name || "MCP client");
     clients.set(id, {
       name: name || "MCP client",
       tool: request.headers.get("x-mcp-tool")?.slice(0, 24) ?? "",
       until: Date.now() + 15000,
       connected: request.headers.get("x-mcp-state") !== "waiting",
     });
+  }
   return new Response(null, { status: 204 });
 }

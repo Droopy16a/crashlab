@@ -700,3 +700,53 @@ footer section {
   text-align: center;
   font-size: 13px;
 }
+
+.command-container {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 12px;
+  background-color: rgba(0, 0, 0, 0.04);
+  padding: 12px 12px 12px 20px;
+}
+
+.command {
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+  white-space: nowrap;
+  font-family: monospace;
+  font-size: 14px;
+  line-height: 22px;
+  letter-spacing: normal;
+}
+
+.copy-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.6);
+  cursor: pointer;
+}
+
+.copy-button:hover {
+  background-color: rgba(0, 0, 0, 0.08);
+  color: #000;
+}
+
+.copy-icon,
+.check-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.hidden {
+  display: none;
+}

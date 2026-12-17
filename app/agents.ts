@@ -191,7 +191,13 @@ export function createRun(
   }
   function activity(interval = 1) {
     const observed = state();
-    const offset = (Date.parse(scenario.date + "Z") - epoch) / 60000 - start;
+    const offset =
+      (Date.parse(
+        scenario.date + (scenario.date.length === 10 ? "T00:00Z" : "Z"),
+      ) -
+        epoch) /
+        60000 -
+      start;
     const bars = aggregate(tape, observed.visible, interval, 259, offset);
     // Executions are priced on the close of the preceding minute.
     const markers: {
@@ -227,6 +233,8 @@ export function createRun(
     }
     return {
       state: observed,
+      source: scenario.source,
+      currency: account.currency,
       bars,
       markers,
       offset,

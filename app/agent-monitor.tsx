@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import type { AgentActivity } from "./agents";
+import type { AgentActivity as Activity } from "./agents";
+import type { Annotation } from "./agent-drawings";
+type AgentActivity = Activity & { drawings?: Annotation[] };
 import { dateAt, start, quoteText, priceText } from "./market";
 
 import { Holding } from "./positions";
@@ -167,7 +169,7 @@ export function AgentPositions({ run }: { run?: AgentActivity }) {
               key={run.id + p.id}
               p={p}
               quote={{ price: state.price, updated: null }}
-              currency="USD"
+              currency={run.currency}
               settings={run.settings}
               blocked
             />
@@ -181,7 +183,7 @@ export function AgentPositions({ run }: { run?: AgentActivity }) {
                   {t.side} #{t.id} · {t.reason}
                   <small>
                     {quoteText(t.entry)} → {quoteText(t.exit)} ·{" "}
-                    {priceText(t.pnl)} USD
+                    {priceText(t.pnl)} {run.currency}
                   </small>
                 </div>
               ))}
@@ -189,10 +191,16 @@ export function AgentPositions({ run }: { run?: AgentActivity }) {
           )}
           <div className="watch-account">
             <div>
-              Balance<strong>{priceText(state.balance)} USD</strong>
+              Balance
+              <strong>
+                {priceText(state.balance)} {run.currency}
+              </strong>
             </div>
             <div>
-              Equity<strong>{priceText(state.equity)} USD</strong>
+              Equity
+              <strong>
+                {priceText(state.equity)} {run.currency}
+              </strong>
             </div>
             <div>
               Available<strong>{priceText(state.available)}</strong>

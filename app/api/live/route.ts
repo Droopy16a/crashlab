@@ -1,17 +1,48 @@
-import { createHash, randomUUID } from "node:crypto";
+import { tape } from "../../market-cache.ts";
 import { validAsset } from "../../markets.ts";
-import type { Command } from "../../live.ts";
+import { scan, waitForEvent } from "../../market-scan.ts";
 
-// One browser owns the live account. Never redeliver a dispatched trade,
-// even if its acknowledgement is lost.
-let host = "",
-  seen = 0;
-const pending = new Map<
-  string,
-  { command: Command; sent: boolean; finish: (response: Response) => void }
->();
+import { opportunities } from "../../intelligence-opportunities.ts";
+import { liveFees } from "../../live-fees.ts";
+import {
+  view,
+  conditional,
+  dispatch,
+  announce,
+  configure,
+} from "../../live-server.ts";
+import {
+  journal,
+  review,
+  recordEvent,
+  bridgeHash,
+  identify,
+} from "../../journal.ts";
+import { marketTools, analyze } from "../../intelligence-market.ts";
 const fail = (error: string, status = 400) =>
   Response.json({ error }, { status });
+export function GET(req: Request) {
+  const url = new URL(req.url);
+  const agent = url.searchParams.get("agent");
+  if (
+    !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ||
+    !agent ||
+    !/^[a-f0-9]{64}$/.test(agent)
+  )
+    return fail("Invalid local agent", 403);
+  return Response.json(
+    {
+      review: review(agent),
+      ...journal(agent, {
+        limit: 15,
+        before: Number(url.searchParams.get("before")) || undefined,
+      }),
+    },
+    {
+      headers: { "Cache-Control": "no-store" },
+    },
+  );
+}
 export async function POST(req: Request) {
   const url = new URL(req.url),
     origin = req.headers.get("origin");
@@ -28,86 +59,164 @@ export async function POST(req: Request) {
     return fail("Local clients only", 403);
   const body = await req.json().catch(() => null);
   if (!body) return fail("Invalid request");
-  const now = Date.now();
-  if (body.op === "poll") {
-    if (typeof body.tab !== "string" || !/^[-a-f0-9]{36}$/.test(body.tab))
-      return fail("Invalid tab");
-    if (host !== body.tab) {
-      if (now - seen < 6000)
-        return fail("Live agents are attached to another tab", 409);
-      for (const item of pending.values())
-        item.finish(
-          fail("Live tab changed. Check positions before retrying.", 409),
-        );
-      host = body.tab;
+
+  if (body.op === "evaluate") {
+    try {
+      return Response.json(await analyze({ ...body, op: "walk_forward" }));
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : "Test unavailable");
     }
-    seen = now;
-    if (body.ack) {
-      const item = pending.get(body.ack.key);
-      if (item?.sent && body.ack.result)
-        item.finish(
-          Response.json(body.ack.result, {
-            status: body.ack.result.error ? 400 : 200,
-          }),
-        );
+  }
+
+  try {
+    if (body.op === "opportunity_preview")
+      return Response.json(
+        await opportunities(
+          { ...body, feeBps: liveFees().feeBps },
+          typeof body.agent === "string" ? body.agent : "",
+          false,
+        ),
+      );
+    if (body.op === "sync") {
+      if (origin && validAsset(body.prepare))
+        void tape(body.prepare).catch(() => {});
+      return Response.json(view(body.version));
     }
-    const first = pending.values().next().value;
-    if (!first || first.sent) return Response.json(null);
-    first.sent = true;
-    return Response.json(first.command);
+    if (
+      ["manual", "execution_settings", "cancel_condition"].includes(body.op)
+    ) {
+      if (!origin || req.headers.has("x-mcp-bridge"))
+        return fail("Use the local workspace", 403);
+      if (body.op === "execution_settings")
+        return Response.json(configure(body));
+      if (body.op === "cancel_condition")
+        return Response.json(
+          conditional(
+            { action: "cancel", key: body.key },
+            { id: "manual", name: "You" },
+          ),
+        );
+      const result = await dispatch(body);
+      return Response.json(result, { status: "error" in result ? 400 : 200 });
+    }
+  } catch (e) {
+    return fail(e instanceof Error ? e.message : "Workspace unavailable");
   }
   const bridge = req.headers.get("x-mcp-bridge");
-  if (
-    origin ||
-    body.op !== "live" ||
-    !bridge ||
-    !/^[-a-f0-9]{36}$/.test(bridge)
-  )
+  if (origin || !bridge || !/^[-a-f0-9]{36}$/.test(bridge))
     return fail("Use the local MCP bridge", 403);
-  const { action, asset, id, margin, leverage, tp, sl } = body;
-  if (
-    !["watch", "read", "long", "short", "close"].includes(action) ||
-    (action === "close" ? !Number.isSafeInteger(id) : !validAsset(asset))
-  )
-    return fail("Supply a base asset such as BTC, or a position id for close");
-  if (!host || now - seen >= 6000)
-    return fail("Open Live markets in the browser first", 409);
-  if (pending.size >= 12) return fail("Live workspace busy", 429);
-  const key = randomUUID();
-  let name;
+  const actor = bridgeHash(bridge);
   try {
-    name = decodeURIComponent(
-      req.headers.get("x-mcp-name") || "MCP client",
-    ).slice(0, 60);
-  } catch {
-    return fail("Invalid name");
-  }
-  const agent = { id: createHash("sha256").update(bridge).digest("hex"), name };
-  const command = {
-    key,
-    agent,
-    action,
-    asset,
-    id,
-    margin,
-    leverage,
-    tp,
-    sl,
-    expires: now + 15000,
-  };
-  return new Promise<Response>((resolve) => {
-    const timer = setTimeout(
-      () =>
-        finish(
-          fail("Live request timed out. Check positions before retrying.", 504),
-        ),
-      17000,
-    );
-    function finish(response: Response) {
-      clearTimeout(timer);
-      pending.delete(key);
-      resolve(response);
+    const agent = {
+      id: actor,
+      name: decodeURIComponent(
+        req.headers.get("x-mcp-name") || "MCP client",
+      ).slice(0, 60),
+    };
+    identify(actor, agent.name);
+    if (body.op === "scan_opportunities") {
+      const data = await opportunities(
+        { ...body, feeBps: liveFees().feeBps },
+        actor,
+        true,
+      );
+      announce(
+        actor,
+        data.markets.map((m) => m.asset),
+      );
+      return Response.json(data);
     }
-    pending.set(key, { command, sent: false, finish });
-  });
+    if (body.op === "live_condition")
+      return Response.json(conditional(body, agent));
+    if (
+      ["live", "get_orderbook", "get_risk", "simulate_order"].includes(body.op)
+    ) {
+      const result = await dispatch(
+        { ...body, action: body.op === "live" ? body.action : body.op },
+        agent,
+      );
+      return Response.json(result, { status: "error" in result ? 400 : 200 });
+    }
+
+    if (body.op === "warm_markets") {
+      await opportunities({ feeBps: liveFees().feeBps }, "", false);
+      return Response.json({ ok: true });
+    }
+    if (body.op === "review_trades")
+      return Response.json(review(actor, body.claims));
+    if (
+      ["scan_markets", "validate_signal", "wait_for_market_event"].includes(
+        body.op,
+      )
+    ) {
+      const data =
+        body.op === "wait_for_market_event"
+          ? await waitForEvent(body, actor, req.signal)
+          : await scan(body);
+      for (const m of data.markets) {
+        const {
+          asset,
+          flow,
+          publicDepth,
+          regime,
+          ema9,
+          ema21,
+          rsi14,
+          volatilityPct,
+          asOf,
+          price,
+          interval,
+          outcomes,
+        } = m;
+        recordEvent(actor, body.op, asset, {
+          flow,
+          publicDepth,
+          regime,
+          ema9,
+          ema21,
+          rsi14,
+          volatilityPct,
+          asOf,
+          price,
+          interval,
+          outcomes,
+        });
+      }
+      announce(
+        actor,
+        data.markets.map((m) => m.asset),
+      );
+      return Response.json(data);
+    }
+    if (body.op === "get_performance" || body.op === "get_memory")
+      return Response.json(journal(actor, body));
+    if (marketTools.includes(body.op)) {
+      const analysis = await analyze(body);
+      const summary = JSON.parse(JSON.stringify(analysis));
+      if (summary.trades) {
+        summary.count = summary.trades.length;
+        delete summary.trades;
+      }
+      if (summary.bars) {
+        summary.count = summary.bars.length;
+        summary.close = summary.bars.at(-1)?.close;
+        delete summary.bars;
+      }
+      if (Array.isArray(summary.windows))
+        summary.windows = summary.windows.map(
+          (w: { selected: string; outcome: unknown; start: number }) => ({
+            start: w.start,
+            selected: w.selected,
+            outcome: w.outcome,
+          }),
+        );
+      recordEvent(actor, body.op, body.asset, summary);
+      return Response.json(analysis);
+    }
+  } catch (error) {
+    return fail(
+      error instanceof Error ? error.message : "Analysis unavailable",
+    );
+  }
+  return fail("Unknown operation");
 }

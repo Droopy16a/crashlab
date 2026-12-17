@@ -1,3 +1,5 @@
+import { ChartAnnotations } from "./chart-annotations";
+import type { Annotation } from "./agent-drawings";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import {
   aggregate,
@@ -10,6 +12,8 @@ import {
 type Point = { time: number; price: number };
 export type Drawing = { mode: string; points: Point[] };
 type Options = {
+  annotations?: Annotation[];
+  ink?: string;
   markers?: {
     time: number;
     price: number;
@@ -32,6 +36,8 @@ type Options = {
 };
 
 export default function Chart({
+  annotations,
+  ink,
   markers,
   live,
   offset,
@@ -389,6 +395,19 @@ export default function Chart({
             </>
           )}
           <svg width={w} height={h}>
+            {annotations?.length && ink ? (
+              <ChartAnnotations
+                items={annotations}
+                color={ink}
+                live={live}
+                x={x}
+                y={y}
+                w={w}
+                h={h}
+                interval={interval}
+                offset={offset}
+              />
+            ) : null}
             {trades.map((m) => {
               const time =
                 Math.floor((m.time + offset) / interval) * interval - offset;

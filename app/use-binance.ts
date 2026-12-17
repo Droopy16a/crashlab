@@ -10,13 +10,20 @@ import {
 } from "./binance-stream";
 
 type Snapshot = {
+  asset: Asset;
+  minutes: number;
   key: string;
   bars: Candle[];
   change: number;
   updated: number;
   streaming: boolean;
 };
-export function useBinance(asset: Asset, minutes: number, enabled: boolean) {
+export function useBinance(
+  asset: Asset,
+  minutes: number,
+  enabled: boolean,
+  following: boolean,
+) {
   const symbol = asset + "USDT",
     interval = minutes >= 60 ? minutes / 60 + "h" : minutes + "m",
     key = symbol + interval;
@@ -61,6 +68,8 @@ export function useBinance(asset: Asset, minutes: number, enabled: boolean) {
         seen = last.id;
       }
       setSnapshot({
+        asset,
+        minutes,
         key,
         bars,
         change: open ? (last.price / open - 1) * 100 : 0,
@@ -143,7 +152,14 @@ export function useBinance(asset: Asset, minutes: number, enabled: boolean) {
     };
   }, [asset, enabled, interval, key, minutes, symbol]);
   return {
-    feed: enabled && snapshot?.key === key ? snapshot : undefined,
+    // Keep the entire previous chart, including its symbol, until the next
+    // market has both a quote and a candle history.
+    feed:
+      enabled &&
+      (snapshot?.key === key ||
+        (following && failed !== key && snapshot?.minutes === minutes))
+        ? snapshot
+        : undefined,
     failed: failed === key,
   };
 }

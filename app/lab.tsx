@@ -1,3 +1,4 @@
+import Intelligence from "./intelligence-panel";
 import { useBook } from "./use-binance";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
@@ -112,7 +113,11 @@ export default function Lab({ lab, account, quotes }: Input) {
             <Sessions run={run} lab={lab} account={account} />
           )}
           {page === "Agent Lab" && (
-            <ExternalAgents live={!run} watch={lab.watch} />
+            <ExternalAgents
+              asset={lab.view.asset}
+              live={!run}
+              watch={lab.watch}
+            />
           )}
           {page === "Portfolio" && (
             <Report account={account} lab={lab} quotes={quotes} />
@@ -625,13 +630,16 @@ function Sessions({
 }
 
 function ExternalAgents({
+  asset,
   live,
   watch,
 }: {
+  asset: string;
   live: boolean;
   watch: LabState["watch"];
 }) {
   const [agents, setAgents] = useState<Client[]>([]);
+  const [archives, setArchives] = useState<Client[]>([]);
 
   const [count, setCount] = useState<number | null>();
   const [waiting, setWaiting] = useState(0);
@@ -652,6 +660,7 @@ function ExternalAgents({
         if (!controller.signal.aborted) {
           setCount(data.count);
           setAgents(data.agents ?? []);
+          setArchives(data.archives ?? []);
           setWaiting(data.waiting ?? 0);
         }
       } catch {
@@ -659,6 +668,37 @@ function ExternalAgents({
       }
       if (!controller.signal.aborted) timer = window.setTimeout(refresh, 2000);
     }
+
+    async function copyToClipboard(button: HTMLButtonElement): Promise<void> {
+    const container = button.closest(".command-container");
+    const command = container?.querySelector<HTMLElement>(".command");
+    const copyIcon = button.querySelector<SVGElement>(".copy-icon");
+    const checkIcon = button.querySelector<SVGElement>(".check-icon");
+
+    if (!command || !copyIcon || !checkIcon) return;
+
+    try {
+      await navigator.clipboard.writeText(command.textContent?.trim() ?? "");
+
+      copyIcon.classList.add("hidden");
+      checkIcon.classList.remove("hidden");
+      button.setAttribute("aria-label", "Copied");
+
+      setTimeout(() => {
+        copyIcon.classList.remove("hidden");
+        checkIcon.classList.add("hidden");
+        button.setAttribute("aria-label", "Copy command");
+      }, 2000);
+    } catch (error) {
+      console.error("Failed to copy command:", error);
+    }
+  }
+
+  document.querySelectorAll<HTMLButtonElement>(".copy-button")
+    .forEach((button) => {
+      button.addEventListener("click", () => copyToClipboard(button));
+    });
+
     void refresh();
     return () => {
       controller.abort();
@@ -703,6 +743,13 @@ function ExternalAgents({
             </div>
           </div>
         ))}
+      {/* <Intelligence
+        agents={[
+          ...agents,
+          ...archives.map((a) => ({ ...a, name: a.name + " · Archived" })),
+        ]}
+        asset={asset}
+      /> */}
       {count != null && waiting > 0 && (
         <p>
           {waiting} {waiting === 1 ? "bridge" : "bridges"} waiting for an MCP
@@ -717,15 +764,46 @@ function ExternalAgents({
       )}
       <details>
         <summary>Connect an agent</summary>
-        <p>
-          Open the project folder in VS Code. Run MCP: List Servers in the
-          Command Palette, select marketcrashlab and start it. Approve the
-          workspace configuration if prompted.
-        </p>
-        <p>
-          For other clients, use the workspace .mcp.json or configure Node with
-          the absolute path to scripts/agent-mcp.mjs. Keep the app running.
-        </p>
+        {/* <p>
+          Open cmd
+        </p> */}
+        
+        <div className="command-container">
+          <code className="command">codex mcp add marketcrashlab -- "C:\Program Files\nodejs\node.exe" C:\Users\33767\Desktop\crashlab\scripts\agent-mcp.mjs</code>
+
+          <button type="button" className="copy-button" aria-label="Copy command">
+            <svg
+              className="copy-icon"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke-width="1.5"
+              stroke="currentColor"
+              aria-hidden="true"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                d="M16.5 8.25V6a2.25 2.25 0 00-2.25-2.25H6A2.25 2.25 0 003.75 6v8.25A2.25 2.25 0 006 16.5h2.25m8.25-8.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-7.5A2.25 2.25 0 018.25 18v-1.5m8.25-8.25h-6a2.25 2.25 0 00-2.25 2.25v6"
+              />
+            </svg>
+
+            <svg
+              className="check-icon hidden"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke-width="1.5"
+              stroke="currentColor"
+              aria-hidden="true"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                d="M4.5 12.75l6 6 9-13.5"
+              />
+            </svg>
+          </button>
+        </div>
+
         <p>
           For REST access, use POST /api/agents. See AGENTS-API.md for examples.
         </p>

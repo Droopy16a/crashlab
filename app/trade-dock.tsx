@@ -1,4 +1,6 @@
-import { freshBook, sweep, type Liquidity } from "./liquidity";
+import { createPortal } from "react-dom";
+import type { Send } from "./use-live-agents";
+import { reconcile, freshBook, sweep, type Liquidity } from "./liquidity";
 import { useLiveAgents, type Collaboration } from "./use-live-agents";
 import { useExitValue } from "./use-exit-value";
 import { useEffect, useState, type ReactNode } from "react";
@@ -6,7 +8,7 @@ import { IconTrendingUp, IconTrendingDown, IconX } from "@tabler/icons-react";
 import Lab from "./lab";
 import type { LabState } from "./session";
 import { start, quoteText, priceText, type Asset } from "./market";
-import { listen, advanceLive } from "./binance-stream";
+import { listen } from "./binance-stream";
 import {
   initial,
   advanceTrades,
@@ -29,6 +31,7 @@ import Positions, { type Quotes } from "./positions";
 
 type Side = Order["side"];
 type Props = {
+  feeSlot?: HTMLDivElement | null;
   room?: Collaboration;
   suspended?: boolean;
   lab: LabState;
@@ -36,32 +39,39 @@ type Props = {
   price?: number;
   updated?: number;
   replay?: { clock: number; prices: ReplayPrices };
-  children: ReactNode;
+  children:
+    | ReactNode
+    | ((account: Account, owners: import("./live").Owners) => ReactNode);
 };
 const money = (n: number) => (Number.isFinite(n) ? priceText(n) : "—");
 
 function LiveFeed({
   asset,
   update,
-  setAccount,
 }: {
   asset: string;
   update: React.Dispatch<React.SetStateAction<Quotes>>;
-  setAccount: React.Dispatch<React.SetStateAction<Account>>;
 }) {
   useEffect(() => {
+    let depth: import("./liquidity").Depth | undefined;
     let last = -1,
       blocked = false;
     const off = listen(asset, (frame) => {
       const { failed } = frame;
-      const now = Date.now();
-      setAccount((a) => advanceLive(a, asset, frame, now));
-      if (last === frame.last?.id && blocked === failed) return;
+
+      if (
+        last === frame.last?.id &&
+        blocked === failed &&
+        depth === frame.book?.depth
+      )
+        return;
+      depth = frame.book?.depth;
       last = frame.last?.id ?? -1;
       blocked = failed;
       const quote =
         frame.last && !failed
           ? {
+              depth: frame.book?.depth,
               price: frame.last.price,
               updated: frame.last.time - frame.offset,
               exchangeTime: frame.last.time,
@@ -79,7 +89,7 @@ function LiveFeed({
         return next;
       });
     };
-  }, [asset, update, setAccount]);
+  }, [asset, update]);
   return null;
 }
 export default function TradeDock({
@@ -88,6 +98,7 @@ export default function TradeDock({
   updated,
   children,
   room,
+  feeSlot,
   suspended,
   replay,
   lab,
@@ -143,16 +154,16 @@ export default function TradeDock({
     quotes[asset] = background[asset];
   }
   if (next !== account) setAccount(next);
-  const { owners, target } = useLiveAgents(
+  const { owners, send, rules, notice, notify, busy } = useLiveAgents(
     room,
     next,
     asset,
-    { ...background, ...quotes },
     setAccount,
   );
-  if (target && target !== asset && !symbols.includes(target)) {
-    symbols.push(target);
-  }
+  const depth = background[asset]?.depth;
+  const old = account.books?.[asset];
+  const book =
+    depth && (!old || depth.id > old.id) ? reconcile(old, depth) : old;
   const [following, follow] = useState<string>();
   if (following !== room?.focus?.id) {
     follow(room?.focus?.id);
@@ -190,19 +201,28 @@ export default function TradeDock({
   if (suspended) return null;
   return (
     <>
+      {room &&
+        feeSlot &&
+        createPortal(
+          <FeeSettings
+            key={account.execution.feeBps + "-" + account.execution.makerFeeBps}
+            account={account}
+            send={send}
+            blocked={busy}
+          />,
+          feeSlot,
+        )}
       {(replay ? [] : [asset, ...symbols]).map((symbol) => (
-        <LiveFeed
-          setAccount={setAccount}
-          key={symbol}
-          asset={symbol}
-          update={update}
-        />
+        <LiveFeed key={symbol} asset={symbol} update={update} />
       ))}
       {lab.page && <Lab lab={lab} account={account} quotes={quotes} />}
       <Positions
+        send={room ? send : undefined}
+        rules={rules}
         owners={room ? owners : undefined}
         focus={room?.focus?.id}
         blocked={
+          busy ||
           lab.blocked ||
           (!!lab.run?.dataset.tape &&
             lab.view.cursor?.us === lab.run.dataset.tape.to)
@@ -219,14 +239,25 @@ export default function TradeDock({
       <footer>
         <div className="trade-dock">
           {trigger("Long")}
-          {children}
+          {typeof children === "function"
+            ? children(
+                book
+                  ? { ...account, books: { ...account.books, [asset]: book } }
+                  : account,
+                owners,
+              )
+            : children}
           {trigger("Short")}
-          {account.result && !panel && (
+          {(room ? notice : account.result) && !panel && (
             <button
               className="glass receipt"
-              onClick={() => setAccount((a) => ({ ...a, result: undefined }))}
+              onClick={() =>
+                room
+                  ? notify("")
+                  : setAccount((a) => ({ ...a, result: undefined }))
+              }
             >
-              {account.result}
+              {room ? notice : account.result}
               <IconX />
             </button>
           )}
@@ -253,7 +284,7 @@ export default function TradeDock({
               <Ticket
                 key={asset + ticket}
                 live={!replay}
-                book={account.books?.[asset]}
+                book={book}
                 asset={asset}
                 price={lab.blocked ? 0 : (price ?? 0)}
                 settings={executionAt(account)}
@@ -266,29 +297,20 @@ export default function TradeDock({
                 balance={available(account)}
                 submit={(order) => {
                   if (
+                    busy ||
                     !panel ||
                     !price ||
                     !fresh() ||
                     (!replay &&
-                      (!quotes[asset] ||
-                        !freshBook(account.books?.[asset], Date.now())))
+                      (!quotes[asset] || !freshBook(book, Date.now())))
                   )
                     return false;
-                  setAccount((a) =>
-                    place(
-                      replay
-                        ? a
-                        : {
-                            ...a,
-                            clock: Math.max(
-                              a.clock,
-                              quotes[asset]?.exchangeTime ?? 0,
-                            ),
-                          },
-                      order,
-                      quotes[asset]?.price ?? price,
-                    ),
-                  );
+                  if (room)
+                    send({ ...order, action: order.side.toLowerCase() });
+                  else
+                    setAccount((a) =>
+                      place(a, order, quotes[asset]?.price ?? price),
+                    );
                   if (room?.focus) room.follow(undefined);
                   setPanel(null);
                   expand(true);
@@ -327,6 +349,9 @@ function Ticket({
   submit: (order: Order) => boolean;
 }) {
   const [kind, setKind] = useState<Order["kind"]>("Market");
+  const [policy, setPolicy] = useState<"GTC" | "IOC" | "FOK" | "Post-only">(
+    "GTC",
+  );
   const [margin, size] = useState("100");
   const [leverage, lever] = useState(1);
   const [entry, setEntry] = useState("");
@@ -338,6 +363,12 @@ function Ticket({
     asset,
     side,
     kind,
+    ...(live && kind === "Limit"
+      ? {
+          postOnly: policy === "Post-only",
+          timeInForce: policy === "Post-only" ? ("GTC" as const) : policy,
+        }
+      : {}),
     margin: Number(margin),
     leverage,
     target,
@@ -355,7 +386,7 @@ function Ticket({
         ? "No visible liquidity"
         : ended
           ? "Replay complete. Restart to place orders."
-          : validate(order, price, balance, settings);
+          : validate(order, price, balance, settings, live);
   const estimated =
     preview?.average ||
     (kind === "Limit"
@@ -400,6 +431,32 @@ function Ticket({
           </button>
         ))}
       </div>
+      {live && kind === "Limit" && (
+        <>
+          <div className="picks policy">
+            {(["GTC", "Post-only", "IOC", "FOK"] as const).map((x) => (
+              <button
+                type="button"
+                key={x}
+                aria-pressed={x === policy}
+                onClick={() => setPolicy(x)}
+              >
+                {x}
+              </button>
+            ))}
+          </div>
+          <div className="policy-hint">
+            {
+              {
+                GTC: "Rest unfilled size until cancelled.",
+                "Post-only": "Join the queue or reject if marketable.",
+                IOC: "Fill immediately and cancel remaining size.",
+                FOK: "Fill the entire order immediately or cancel.",
+              }[policy]
+            }
+          </div>
+        </>
+      )}
       <div className="ticket-row">
         Available
         <strong>
@@ -451,8 +508,15 @@ function Ticket({
         </strong>
       </div>
       <div className="ticket-row">
-        Est. entry fee
+        {live && kind === "Limit"
+          ? "Entry fee · maker / taker"
+          : "Est. entry fee"}
         <strong>
+          {live &&
+            kind === "Limit" &&
+            money(
+              (notional * (settings.makerFeeBps ?? settings.feeBps)) / 10000,
+            ) + " / "}
           {money(((preview?.cost ?? notional) * settings.feeBps) / 10000)}{" "}
           {currency}
         </strong>
@@ -489,6 +553,65 @@ function Ticket({
       <button className="confirm" disabled={!!error}>
         Confirm {side} · {kind}
       </button>
+    </form>
+  );
+}
+function FeeSettings({
+  account,
+  send,
+  blocked,
+}: {
+  account: Account;
+  send: Send;
+  blocked: boolean;
+}) {
+  const [maker, setMaker] = useState(
+    String(account.execution.makerFeeBps ?? 2),
+  );
+  const [taker, setTaker] = useState(String(account.execution.feeBps));
+  const disabled = blocked || !!account.positions.length;
+  return (
+    <form
+      className="fee-settings"
+      onSubmit={(e) => {
+        e.preventDefault();
+        send({
+          op: "execution_settings",
+          feeBps: +taker,
+          makerFeeBps: +maker,
+        });
+      }}
+    >
+      <div className="exit-fields">
+        {["Maker", "Taker"].map((name, i) => (
+          <label key={name}>
+            {name} · bps
+            <input
+              disabled={disabled}
+              required
+              type="number"
+              min={0}
+              max={100}
+              step="any"
+              value={i ? taker : maker}
+              onChange={(e) => (i ? setTaker : setMaker)(e.target.value)}
+            />
+          </label>
+        ))}
+      </div>
+      {account.positions.length > 0 ? (
+        <p>Close positions and cancel pending orders to change fees.</p>
+      ) : (
+        <button
+          disabled={
+            disabled ||
+            (+maker === account.execution.makerFeeBps &&
+              +taker === account.execution.feeBps)
+          }
+        >
+          Apply fees
+        </button>
+      )}
     </form>
   );
 }

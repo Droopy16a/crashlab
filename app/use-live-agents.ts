@@ -1,128 +1,115 @@
 import { useEffect, useState, useRef } from "react";
-import {
-  executeLive,
-  liveMarkers,
-  type Command,
-  type Owners,
-  type Activity,
-} from "./live";
+import { liveMarkers, type Owners, type Activity } from "./live";
 import type { Account } from "./trades";
-import type { Quotes } from "./positions";
 import type { Client } from "./agent-monitor";
-
+export type LiveRule = {
+  key: string;
+  id: number;
+  event: string;
+  threshold: number;
+  persistenceSeconds: number;
+  expires: number;
+};
+export type Send = (body: Record<string, unknown>) => void;
 export type Collaboration = {
   focus?: Client;
   follow: (client?: Client) => void;
   publish: (events: Record<string, Activity>) => void;
-  markers: (points: ReturnType<typeof liveMarkers>) => void;
+  markers: (frame: {
+    agent: string;
+    asset: string;
+    points: ReturnType<typeof liveMarkers>;
+  }) => void;
   status: (message: string) => void;
 };
 export function useLiveAgents(
   room: Collaboration | undefined,
   account: Account,
   asset: string,
-  quotes: Quotes,
   setAccount: (a: Account) => void,
 ) {
   const [owners, assign] = useState<Owners>({});
   const [events, record] = useState<Record<string, Activity>>({});
-  const [command, receive] = useState<Command>();
-  const [now, tick] = useState(0);
-  const [ack, reply] = useState<{ key: string; result: unknown }>();
-  const outgoing = useRef<typeof ack>(undefined);
-  const waiting = useRef(false);
+  const [rules, update] = useState<LiveRule[]>([]);
+  const [notice, notify] = useState("");
+  const [busy, working] = useState(false);
+  const locked = useRef(false);
   const status = room?.status;
+  const selected = useRef(asset);
+  useEffect(() => {
+    selected.current = asset;
+  }, [asset]);
+  async function send(body: Record<string, unknown>) {
+    if (locked.current) return;
+    locked.current = true;
+    working(true);
+    notify("Submitting…");
+    try {
+      const res = await fetch("/api/live", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "manual", ...body }),
+        signal: AbortSignal.timeout(30000),
+      });
+      const data = await res.json();
+      notify(
+        data.error ??
+          data.status ??
+          (body.op === "execution_settings"
+            ? "Execution settings updated"
+            : "Done"),
+      );
+    } catch {
+      notify("Response lost · check positions before retrying");
+    } finally {
+      locked.current = false;
+      working(false);
+    }
+  }
   useEffect(() => {
     if (!status) return;
-    const tab = crypto.randomUUID();
-    let stopped = false,
-      timer: number;
-    async function poll() {
+    const ctrl = new AbortController();
+    let timer: number,
+      version: string | undefined,
+      prepared: string | undefined;
+    async function sync() {
       try {
-        const sent = outgoing.current;
+        const prepare =
+          selected.current === prepared ? undefined : selected.current;
         const res = await fetch("/api/live", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ op: "poll", tab, ack: sent }),
-          signal: AbortSignal.timeout(5000),
+          body: JSON.stringify({ op: "sync", version, prepare }),
+          signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(5000)]),
         });
+        if (!res.ok) throw Error();
         const data = await res.json();
-        if (stopped) return;
-        status?.(res.ok ? "" : data.error);
-        if (res.ok) {
-          if (outgoing.current === sent) outgoing.current = undefined;
-          if (data) {
-            waiting.current = true;
-            receive(data);
-          }
-          if (waiting.current) tick(Date.now());
+        if (ctrl.signal.aborted) return;
+        if (prepare) prepared = prepare;
+        status?.("");
+        if (data) {
+          version = data.version;
+          setAccount(data.account);
+          assign(data.owners);
+          update(data.rules);
+          record((prev) => {
+            const next: Record<string, Activity> = data.events;
+            for (const [id, e] of Object.entries(next))
+              if (prev[id]?.at === e.at) next[id] = prev[id];
+            return next;
+          });
         }
       } catch {
-        if (!stopped) status?.("Live agents unavailable");
+        if (!ctrl.signal.aborted) status?.("Live account unavailable");
       }
-      if (!stopped) timer = window.setTimeout(poll, 750);
+      if (!ctrl.signal.aborted) timer = window.setTimeout(sync, 350);
     }
-
-    timer = window.setTimeout(poll, 0);
+    void sync();
     return () => {
-      stopped = true;
+      ctrl.abort();
       clearTimeout(timer);
     };
-  }, [status]);
-  useEffect(() => {
-    outgoing.current = ack;
-    if (ack) waiting.current = false;
-  }, [ack]);
-  const target =
-    command?.action === "close"
-      ? account.positions.find((p) => p.id === command.id)?.asset
-      : command?.asset;
-  if (command) {
-    const quote = target ? quotes[target] : undefined;
-    const fresh =
-      (!account.books ||
-        command.action === "read" ||
-        command.action === "watch" ||
-        !target ||
-        account.books[target]?.active) &&
-      quote?.updated &&
-      Math.abs(now - quote.updated) < 30000;
-    if (fresh || !target || now >= command.expires - 1000) {
-      const result = executeLive(
-        account,
-        owners,
-        command,
-        fresh ? quote.price : 0,
-        Math.max(now, (target && account.books?.[target]?.received) || 0),
-        quote?.exchangeTime,
-      );
-      setAccount(result.account);
-      assign(result.owners);
-      if (target)
-        record({
-          ...events,
-          [command.agent.id]: {
-            asset: target,
-            action: command.action,
-            error: "error" in result.result ? result.result.error : undefined,
-          },
-        });
-      reply({
-        key: command.key,
-        result: {
-          ...result.result,
-          ...(fresh
-            ? {
-                bid: quote.bid,
-                ask: quote.ask,
-                exchangeTime: quote.exchangeTime,
-              }
-            : {}),
-        },
-      });
-      receive(undefined);
-    }
-  }
+  }, [status, setAccount]);
   const publish = room?.publish,
     markers = room?.markers,
     id = room?.focus?.id;
@@ -130,7 +117,12 @@ export function useLiveAgents(
     publish?.(events);
   }, [publish, events]);
   useEffect(() => {
-    if (id) markers?.(liveMarkers(account, owners, id, asset));
+    if (id)
+      markers?.({
+        agent: id,
+        asset,
+        points: liveMarkers(account, owners, id, asset),
+      });
   }, [account, owners, id, asset, markers]);
-  return { owners, target };
+  return { owners, send, rules, notice, notify, busy };
 }

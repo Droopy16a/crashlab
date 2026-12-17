@@ -1,0 +1,70 @@
+.intelligence .source-switch.intel-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-radius: 20px;
+  gap: 3px;
+}
+.intelligence .intel-tabs button {
+  padding: 0 3px;
+}
+.intelligence {
+  container-type: inline-size;
+}
+@container (max-width:415px) {
+  .intelligence .source-switch.intel-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.intel-radar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  margin: 12px 0;
+  align-items: end;
+}
+.intel-radar label {
+  font-size: 11px;
+  color: #fff9f3bd;
+  min-width: 0;
+}
+.intel-radar label:first-child {
+  grid-column: 1/-1;
+}
+.intelligence .intel-radar input,
+.intelligence .intel-radar button {
+  border: 1px solid #fff2;
+  background: #fff1;
+  border-radius: 20px;
+  color: inherit;
+  padding: 0 10px;
+  height: 34px;
+  font-size: 12px;
+  width: 100%;
+  min-width: 0;
+}
+.intelligence .intel-radar :is(input, select) {
+  margin-top: 5px;
+}
+.intel-ranking {
+  display: inline-flex;
+  justify-content: space-between;
+  width: calc(100% - 18px);
+  font-size: 12px;
+}
+.intel-ranking b {
+  font-weight: 550;
+}
+.intel-results .intel-event {
+  padding-right: 7px;
+}
+.intel-results summary:hover {
+  color: white;
+}
+.intelligence .intel-secondary {
+  margin-top: 14px;
+  font-size: 12px;
+}
+.intel-secondary > summary {
+  padding: 10px 0;
+  border-top: 1px solid #fff2;
+}

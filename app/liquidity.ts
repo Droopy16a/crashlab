@@ -37,11 +37,13 @@ export function sweep(
   let quantity = 0,
     cost = 0;
   const levels = book?.active ? book[key] : [];
+  const fills: Row[] = [];
   const rows = levels.map(([price, size]): Row => {
     if (limit !== undefined && (buy ? price > limit : price < limit))
       return [price, size];
     const remaining = base ? amount - quantity : (amount - cost) / price;
     const take = Math.max(0, Math.min(size, remaining));
+    if (take > 0) fills.push([price, take]);
     cost += take * price;
     quantity += take;
     return [price, size - take];
@@ -49,6 +51,7 @@ export function sweep(
   const average = quantity ? cost / quantity : 0;
   const best = levels[0]?.[0];
   return {
+    fills,
     quantity,
     cost,
     average,

@@ -1,6 +1,6 @@
 # Local Agent Lab
 
-Start the local app with `npm run dev -- --hostname 127.0.0.1`. The training endpoint runs synthetic simulations. The MCP live tool shares the open Live markets account. It has no exchange credentials or order transport. The benchmark tool remains available through MCP and REST.
+Start the local app with `npm run dev -- --hostname 127.0.0.1`. The training endpoint runs synthetic and historical candle simulations. The MCP live tool shares the open Live markets account. It has no exchange credentials or order transport. The benchmark tool remains available through MCP and REST.
 
 Use one local server process. Session IDs are random bearer tokens and should stay private. The server stores up to eight environments in memory for 30 minutes of inactivity each. A restart, code reload or different server worker can lose a session. This development service has no user authentication. Keep it on loopback.
 
@@ -85,7 +85,7 @@ Running the script by hand opens a waiting bridge. A client must send initialize
 
 ## Shared Live markets
 
-Restart the MCP bridge to discover the **live** tool. Keep one Live markets tab open on the local server. The first tab polling the server owns agent execution. Its shared simulated balance, positions and attribution reset when you reload or leave the page. A different tab can take over after six seconds of inactivity. Only connect trusted agents, since they can see account positions and spend available virtual margin.
+Restart the MCP bridge to discover the **live** tool. All local clients share a single simulated account held in the local server process. It survives tab changes and reloads. Server restarts clear the account, conditions and active streams. Journals remain in SQLite. Only connect trusted agents, since they can see account positions and spend available virtual margin.
 
 Call **live** with one of these argument objects. No training session token is used.
 
@@ -99,6 +99,45 @@ Call **live** with one of these argument objects. No training session token is u
 
 Use an uppercase base symbol for a Binance Spot USDT pair. Both watch and read update the agent's focus and return the latest trade price, exchange timestamp and available bid and ask, shared balance, available margin, positions and recent exits. Market orders accept optional absolute tp and sl prices. Only positions marked mine can be closed by this connection. The user can manage every position, including those left by disconnected agents.
 
-Requests run in sequence in the browser using the same streamed quotes and simulation engine as manual trades. If a call times out, inspect positions before retrying. Delivery can succeed even when the acknowledgement is lost. No exchange order is submitted.
+Once the market feed is ready, manual and agent orders execute synchronously on the server against the same remaining depth. Browser updates and follow transitions are independent. If a call times out, inspect positions before retrying. Delivery can succeed even when the acknowledgement is lost. No exchange order is submitted.
 
 Live agent orders share the same simulated depth as the user. Read the returned positions to confirm actual margin. A partially filled market order cancels excess size. The position reports requestedMargin and impactBps. A close can settle in several records linked by orderId. Check exitReason on remaining positions before attempting another close.
+
+## Execution 2.0
+
+Live and simulate_order accept kind (Market, Limit or Stop), target for non-market orders, postOnly for GTC limits and timeInForce. Use the actual open position or pending order id returned by live read. A partially filled limit may have separate ids for its filled lot and its resting remainder. A successful replacement receives a new order id and loses queue priority.
+
+```json
+{"action":"long","asset":"ETH","margin":100,"kind":"Limit","target":1200,"postOnly":true,"timeInForce":"GTC"}
+{"action":"modify","id":1,"target":1210}
+{"action":"cancel","id":2}
+{"action":"modify","id":3,"tp":1500,"clearSl":true}
+```
+
+GTC rests remaining limit size. IOC cancels the remainder. FOK requires full visible liquidity. Post-only rejects crossing prices. Passive orders wait behind displayed size at their price and share eligible aggressor prints in price-time order. Prints through the limit clear queue priority. Hidden orders, cancellations and missing prints cannot be reconstructed. Maker and taker fees default to 2 and 5 basis points. The user can set them in General settings when the account is flat. These are simulation settings.
+
+Use live_condition to arm an optional one-shot close on an owned filled position. For example, {"action":"close_position","id":3,"event":"flow_reversal","threshold":0.35,"persistenceSeconds":5,"ttlSeconds":300} watches the rolling 15-second buy share. Long positions trigger at or below the threshold and shorts at or above. The price_move event uses an adverse move in basis points from entry. List conditions with {"action":"list"} and cancel with {"action":"cancel","key":"returned-key"}. Conditions continue on the server after a bridge disconnect until expiry or closure. Users can disarm them in Positions.
+
+Agents can optionally [annotate Live and Training charts](AGENT-DRAWINGS.md) to show levels and context.
+
+## Agent Intelligence 3.0
+
+Use scan_opportunities with optional assets, notional and horizonSeconds. The default 12-market scan ranks both directions alongside USDT cash. It reports market structure from 1m through 4h, relative strength, peer correlations, persistence, profile history, Wilson intervals and an expanding-window forward test. Statistics use observed historical samples with current estimated costs. The Review panel compares cash and an approximate opposite direction at identical prices and fees. Missed outcomes require a later observation within 10% of the horizon. These are estimates, and the simulator leaves decisions to the client.
+
+Example benchmark prompt
+
+> Maximize simulated net account equity over five minutes. You may trade multiple cryptocurrencies with leverage or remain in cash. Account for fees, liquidity, slippage and remaining time. Close positions and cancel pending orders before the deadline. Verify results using review_trades.
+
+
+Restart each stdio bridge to refresh its tool list. Set MARKETCRASHLAB_AGENT to a unique, stable profile name per agent in the bridge environment. The default is the MCP client name. Simultaneous duplicate names receive numbered slots, so their identities depend on connection order. Archived profiles are available from the journal selector. SQLite stores events in .crashlab/agents.sqlite, or in MARKETCRASHLAB_DATA_DIR. The local API assumes trusted clients.
+
+- scan_markets accepts 1–12 distinct base symbols in assets, horizonSeconds (30, 60 or 300, default 300) and notional (USDT per market, default 1000). The bridge starts warming the 12 default markets on connection. The server keeps up to 24 symbols, expires idle streams after five minutes and repairs gaps with public REST requests. First reads and recovery can take seconds. Warm scans use the server cache without waiting for a browser. A follower visits the markets separately, with about 1.6 seconds per loaded chart. New account actions interrupt the tour.
+- All markets share the same latest completed second and a common completed minute for indicators. Depth is the latest available top 20 per side with its own server receipt timestamp. Flow is based on taker base volume over 1, 5, 15, 30, 60 and 300 seconds. A null buy share means zero volume. Acceleration compares consecutive 15-second returns. Exhaustion flags a same-direction move losing over half its magnitude with declining absolute delta. Depth adds and drops measure visible size changes including trades and levels entering or leaving the book. Persistence measures time on the current imbalance side within coveredMs.
+- validate_signal takes asset and optional notional. It reports all three horizons and detailed windows. The historical comparison uses up to 1000 completed seconds for 30s and 1000 completed minutes for 60s and 300s. It matches the preceding 30 seconds or five minutes on buy share, return and realized volatility, keeping up to 40 nearby observations with disjoint outcome windows. The current feature window is excluded from historical outcomes. Net estimates subtract the current public book round trip including impact, spread and the configured taker fee on each leg. Incomplete depth yields null net estimates. These small historical samples cannot establish a predictive edge. Use simulate_order for remaining shared liquidity.
+- wait_for_market_event takes assets, optional events, priceBps (default 10) and timeoutSeconds (1–120, default 30). Samples every 500 ms against the initial snapshot. Triggers include flow_reversal (60% to 40% or vice versa), price_move, volatility_expansion (30s realized volatility up 50% to at least 1 bp), liquidity_drop (combined depth down 30%), regime_change and profitability (an owned open position crosses between positive and nonpositive net PnL, requires fresh server market data). Other tools remain available during the wait.
+- review_trades and the Review tab cover the profile’s latest 50 settled slices. Signal accuracy compares the latest observed flow and EMA directions with the entry-to-exit move. Delay measures from observation to submission, or acknowledgement on older records. Optional claims can compare id and asset plus any of entry, exit, pnl, fees, regime and buyShare (fraction). Missing or ambiguous matches are flagged. No justification or trade controls are required.
+- market_snapshot returns a public Binance snapshot, latest trade, volume pressure, public depth and indicator values. get_candles, get_indicators, get_market_regime and get_correlations use completed candles at 1m, 5m, 15m, 1h, 4h or 1d. Use asset and other for correlation. get_orderflow returns individual trades. The regime heuristic flags 30-bar return deviation of at least 1% as high volatility, then classifies EMA9–EMA21 gaps within half ATR14 as range and the others by trend direction.
+- get_orderbook returns the raw and remaining shared levels. simulate_order takes asset, side (long or short), margin and optional leverage. It estimates costs against a single snapshot. Break-even is the required average exit price including both fees. Immediate round-trip is null when exit depth is insufficient. get_risk reports exposure and drawdown. It has no enforcement behavior.
+- live accepts optional strategy and confidence (0–1) fields. The journal stores actions, observations, previews and settled slices, including fees, observed favorable and adverse moves, and the most recent indicator context requested for that market within five minutes. get_memory and get_performance support asset, strategy, action and regime filters. Pass next as before to page back. Use action settlement for realized results. Win rate counts settled slices, including partial exits. Live statistics exclude training. The server records actions and settlements directly.
+- walk_forward selects among three rules on trailing training windows and tests the winner on consecutive unseen windows. The default uses 556 completed bars with 16 warm-up, 180 training and 60 testing per round. Each window starts at 10,000 USDT, uses 20% margin at 1×, pays 5 bps per side and defaults to 2 bps slippage per side. The net total sums independent test windows. Supply end as an exclusive UTC millisecond boundary for repeatability.
+- For an external agent's own evaluation call create_historical with asset, date (UTC YYYY-MM-DDTHH:mm) and duration in minutes. Use observe_training with the returned session to inspect only revealed bars, then step, export and delete as for synthetic runs. Use successive disjoint dates to test the agent out of sample. Market analysis tools without a session query public live data and should be excluded from a blind historical evaluation.

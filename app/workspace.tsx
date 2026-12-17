@@ -33,6 +33,7 @@ import {
   IconTrendingDown,
   IconWaveSine,
 } from "@tabler/icons-react";
+import { useLiveDrawings } from "./chart-annotations";
 import Chart, { type Drawing } from "./chart";
 import {
   epoch,
@@ -66,14 +67,19 @@ import {
 } from "./session";
 import { observe, marketEvents } from "./scenarios";
 import type { Client } from "./agent-monitor";
-import type { Activity, liveMarkers } from "./live";
+import type { Activity, liveMarkers, Scan } from "./live";
 import { useExitValue } from "./use-exit-value";
 import TradeDock from "./trade-dock";
+import { askContext } from "./ask";
 function AskAI({
+  account,
+  owners,
   bars,
   asset,
   interval,
 }: {
+  account: import("./trades").Account;
+  owners: import("./live").Owners;
   bars?: Candle[];
   asset: Asset;
   interval: number;
@@ -93,64 +99,27 @@ function AskAI({
         event.preventDefault();
         clear();
         if (!question.trim()) return;
-        const summary = answer(question, bars);
-        const model = process.env.NEXT_PUBLIC_LOCAL_MODEL;
-        if (!model || !bars?.length) {
-          setNotice(summary);
-          return;
-        }
         const controller = new AbortController();
         request.current = controller;
-        setNotice("Asking " + model + "…");
+        setNotice("Reviewing your simulation…");
         try {
-          const response = await fetch(
-            "http://127.0.0.1:11434/v1/chat/completions",
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              redirect: "error",
-              credentials: "omit",
-              signal: AbortSignal.any([
-                controller.signal,
-                AbortSignal.timeout(45000),
-              ]),
-              body: JSON.stringify({
-                model,
-                stream: false,
-                messages: [
-                  {
-                    role: "system",
-                    content:
-                      "Summarize the supplied market observations in up to 60 words. No investment advice or predictions.",
-                  },
-                  {
-                    role: "user",
-                    content: JSON.stringify({
-                      asset,
-                      intervalMinutes: interval,
-                      bars: bars
-                        .slice(-20)
-                        .map(({ open, high, low, close, volume }) => ({
-                          open,
-                          high,
-                          low,
-                          close,
-                          volume,
-                        })),
-                      question,
-                    }),
-                  },
-                ],
-              }),
-            },
-          );
-          if (!response.ok) throw Error();
-          const value = (await response.json()).choices?.[0]?.message?.content;
-          if (typeof value !== "string" || !value.trim()) throw Error();
-          if (!controller.signal.aborted) setNotice(model + " · " + value);
+          const response = await fetch("/api/ask", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(
+              askContext(question, asset, interval, bars, account, owners),
+            ),
+            signal: AbortSignal.any([
+              controller.signal,
+              AbortSignal.timeout(50000),
+            ]),
+          });
+          const data = await response.json();
+          if (!controller.signal.aborted)
+            setNotice(data.answer ?? data.error ?? "Ask AI unavailable.");
         } catch {
           if (!controller.signal.aborted)
-            setNotice("Local model unavailable. " + summary);
+            setNotice("Ask AI unavailable. Try again.");
         }
       }}
     >
@@ -158,6 +127,7 @@ function AskAI({
       <input
         aria-label="Ask AI"
         placeholder="Ask AI"
+        maxLength={1000}
         value={question}
         onChange={(event) => {
           setQuestion(event.target.value);
@@ -172,36 +142,6 @@ function AskAI({
       </button>
       {notice && <output onClick={() => clear()}>{notice}</output>}
     </form>
-  );
-}
-
-function answer(question: string, bars?: Candle[]) {
-  const recent = bars?.slice(-20);
-  if (!recent?.length) return "Waiting for market data.";
-  const last = recent.at(-1)!.close;
-  const average =
-    recent.reduce((total, b) => total + b.close, 0) / recent.length;
-  const high = Math.max(...recent.map((b) => b.high)),
-    low = Math.min(...recent.map((b) => b.low));
-  const change = (last / recent[0].open - 1) * 100;
-  const label = "Local statistics · " + recent.length + " bars · ";
-  if (/volume/i.test(question))
-    return (
-      label +
-      "Total volume " +
-      priceText(recent.reduce((v, b) => v + b.volume, 0)) +
-      " units."
-    );
-  if (/range|level|support|resistance|high|low/i.test(question))
-    return label + "Low " + quoteText(low) + " · High " + quoteText(high);
-  return (
-    label +
-    change.toFixed(2) +
-    "% · Last " +
-    quoteText(last) +
-    " · Mean close " +
-    quoteText(average) +
-    ". Ask about volume or range."
   );
 }
 
@@ -268,16 +208,84 @@ function agentColor(id: string) {
   return botColors[parseInt(id.slice(0, 4), 16) % botColors.length];
 }
 
+function useFollowMarket(
+  live: boolean,
+  ownAsset: Asset,
+  interval: number,
+  event?: Activity,
+) {
+  const incoming = event?.scan;
+  const [{ scan, index, done }, setVisit] = useState<{
+    scan?: Scan;
+    index: number;
+    done?: boolean;
+  }>({ scan: incoming, index: 0 });
+  // Repeated reads of the same basket shouldn't restart the animation.
+  if (
+    incoming !== scan &&
+    (!scan ||
+      scan.id !== incoming?.id ||
+      scan.assets.join(",") !== incoming.assets.join(",") ||
+      done)
+  ) {
+    setVisit({ scan: incoming, index: 0 });
+  }
+  const requested = scan?.assets[index] ?? event?.asset ?? ownAsset;
+  const { feed, failed } = useBinance(requested, interval, live, !!event);
+  const switching = !!feed && feed.asset !== requested;
+  const ready = !!feed && !switching;
+  useEffect(() => {
+    if (
+      !scan ||
+      done ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
+      return;
+    // Pacing is local to the viewer. A new action interrupts immediately.
+    const timer = window.setTimeout(
+      () =>
+        setVisit(
+          index === scan.assets.length - 1
+            ? { scan, index, done: true }
+            : { scan, index: index + 1 },
+        ),
+      ready ? 1600 : failed ? 500 : 5000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [scan, index, ready, failed, done]);
+  return {
+    asset: feed?.asset ?? requested,
+    feed,
+    failed,
+    switching,
+    action: scan
+      ? "Scan · " + requested + " " + (index + 1) + "/" + scan.assets.length
+      : event?.action,
+  };
+}
+
 export default function Workspace({ live }: { live: boolean }) {
   const [ownAsset, setAsset] = useState<Asset>("BTC");
   const [focus, follow] = useState<Client>();
   const [clients, connect] = useState<Client[]>([]);
   const [events, publish] = useState<Record<string, Activity>>({});
-  const [points, markers] = useState<ReturnType<typeof liveMarkers>>([]);
+  const [frame, markers] = useState<{
+    agent: string;
+    asset: string;
+    points: ReturnType<typeof liveMarkers>;
+  }>();
   const [issue, setIssue] = useState("");
   const tabAgent = useExitValue(focus ?? null);
-  const event = tabAgent && events[tabAgent.id];
-  const asset = (focus && event?.asset) ?? ownAsset;
+
+  const notes = useLiveDrawings(focus?.id);
+  const lastNote = notes?.at(-1);
+  const activity = tabAgent ? events[tabAgent.id] : undefined;
+  const event: Activity | undefined =
+    lastNote && lastNote.at > (activity?.at ?? activity?.scan?.at ?? 0)
+      ? { asset: lastNote.asset, action: "Drawing · " + lastNote.asset }
+      : activity;
+  const [showNotes, toggleNotes] = useState(true);
+
   useEffect(() => {
     if (!live) return;
     let stopped = false,
@@ -302,12 +310,19 @@ export default function Workspace({ live }: { live: boolean }) {
   }, [live]);
 
   const [interval, setPeriod] = useState(15);
+  const { asset, feed, failed, switching, action } = useFollowMarket(
+    live,
+    ownAsset,
+    interval,
+    focus && event ? event : undefined,
+  );
   const [minute, setClock] = useState(start);
   const [cursor, move] = useState<Cursor>();
   const [speed, setSpeed] = useState(1);
   const [playing, play] = useState(false);
   const [menu, open] = useState("");
   const [tool, select] = useState("Crosshair");
+  const [feeSlot, setFeeSlot] = useState<HTMLDivElement | null>(null);
   const [grid, setGrid] = useState(true);
   const [volume, setVolume] = useState(true);
   const [average, setAverage] = useState(false);
@@ -316,6 +331,7 @@ export default function Workspace({ live }: { live: boolean }) {
   const monitor = useAgentMonitor();
   const watching = !!monitor.agent;
   const observed = monitor.run;
+  const artist = monitor.agent ?? focus;
   const replayHistory = useState<Drawing[][]>([[]]);
   const replayIndex = useState(0);
   const agentHistory = useState<Drawing[][]>([[]]);
@@ -432,15 +448,16 @@ export default function Workspace({ live }: { live: boolean }) {
     setSession((n) => n + 1);
     open("");
   }
-  const { feed, failed } = useBinance(asset, interval, live);
   const quote = live || run?.scenario.source === "historical" ? "USDT" : "USD";
-  const status = failed
-    ? "Reconnecting"
-    : feed
-      ? feed.streaming
-        ? "Live"
-        : "REST"
-      : "Connecting";
+  const status = switching
+    ? "Switching"
+    : failed
+      ? "Reconnecting"
+      : feed
+        ? feed.streaming
+          ? "Live"
+          : "REST"
+        : "Connecting";
   const chartAsset = observed?.state.asset ?? asset;
   const price = watching
     ? observed?.state.price
@@ -574,7 +591,7 @@ export default function Workspace({ live }: { live: boolean }) {
             {live && (
               <>
                 <div className="collaborators">
-                  {clients.slice(0, 4).map((c) => (
+                  {clients.slice(0, 5).map((c) => (
                     <button
                       key={c.id}
                       title={"View agent · " + c.name + " #" + c.id.slice(0, 6)}
@@ -652,20 +669,26 @@ export default function Workspace({ live }: { live: boolean }) {
         <i />
         <div className="popup">
           <button
-            title="Settings"
+            title="General settings"
             aria-expanded={menu === "settings"}
             onClick={() => toggle("settings")}
           >
             <IconSettings />
           </button>
           <section inert={menu !== "settings"}>
-            <strong>Chart settings</strong>
+            <strong>General settings</strong>
             <button onClick={() => setGrid(!grid)}>
               Grid lines {grid && <IconCheck />}
             </button>
-            <button onClick={() => setVolume(!volume)}>
-              Volume {volume && <IconCheck />}
-            </button>
+            {(watching || focus) && (
+              <button
+                aria-pressed={showNotes}
+                onClick={() => toggleNotes(!showNotes)}
+              >
+                Agent drawings {showNotes && <IconCheck />}
+              </button>
+            )}
+            {live && <div ref={setFeeSlot} />}
             <small>{sourceLabel(run)} · UTC</small>
           </section>
         </div>
@@ -697,6 +720,7 @@ export default function Workspace({ live }: { live: boolean }) {
         </button>
       </aside>
       <article
+        data-switching={switching}
         data-leaving={!!tabAgent && !focus}
         className={tabAgent ? "glass chart-area following" : "glass chart-area"}
         style={
@@ -722,7 +746,9 @@ export default function Workspace({ live }: { live: boolean }) {
                     {!clients.some((c) => c.id === tabAgent.id)
                       ? "Disconnected"
                       : (event?.error ??
-                        event?.action ??
+                        (switching
+                          ? "Loading " + (event?.scan ? action : event?.asset)
+                          : action) ??
                         "Waiting for activity")}
                   </>
                 ))}
@@ -753,15 +779,15 @@ export default function Workspace({ live }: { live: boolean }) {
                 onPalette={setTheme}
               />
               <span>
-                {chartAsset}/{watching ? "USD" : quote}
+                {chartAsset}/{observed?.currency ?? quote}
               </span>{" "}
               {!watching && <IconChevronDown size={16} />}
             </button>
           </div>
-          {!watching &&
+          {/* {!watching &&
             (full || (live && (failed || (feed && !feed.streaming)))) && (
               <small>{live ? status : sourceLabel(run)}</small>
-            )}
+            )} */}
           {price !== undefined && (
             <>
               <div className="value">{quoteText(price)}</div>
@@ -824,10 +850,20 @@ export default function Workspace({ live }: { live: boolean }) {
               className="agent-balance"
               title="Starting capital plus realized P&L"
             >
-              Balance <strong>{priceText(observed.state.balance)} USD</strong>
+              Balance{" "}
+              <strong>
+                {priceText(observed.state.balance)} {observed.currency}
+              </strong>
             </span>
             <span>
-              Synthetic · {marketEvents[observed.event]} · Seed {observed.seed}{" "}
+              {observed.source === "historical" ? (
+                "Binance history · 1m"
+              ) : (
+                <>
+                  Synthetic · {marketEvents[observed.event]} · Seed{" "}
+                  {observed.seed}
+                </>
+              )}{" "}
               {observed.state.status}
             </span>
             <div className="watch-key">
@@ -879,7 +915,13 @@ export default function Workspace({ live }: { live: boolean }) {
               chartAsset,
               observed?.interval ?? interval,
             ].join("-")}
-            markers={focus ? points : observed?.markers}
+            markers={
+              focus
+                ? frame?.agent === focus.id && frame.asset === chartAsset
+                  ? frame.points
+                  : undefined
+                : observed?.markers
+            }
             live={live}
             data={observed?.bars ?? feed?.bars ?? data}
             clock={
@@ -891,6 +933,14 @@ export default function Workspace({ live }: { live: boolean }) {
             offset={observed?.offset ?? offset}
             interval={observed?.interval ?? interval}
             tool={tool}
+            annotations={
+              showNotes
+                ? (observed?.drawings ?? notes)?.filter(
+                    (note) => note.asset === chartAsset,
+                  )
+                : undefined
+            }
+            ink={artist ? "#" + agentColor(artist.id) : undefined}
             drawings={history[index]}
             add={(d) => commit([...history[index], d])}
             grid={grid}
@@ -907,6 +957,7 @@ export default function Workspace({ live }: { live: boolean }) {
         </>
       )}
       <TradeDock
+        feeSlot={feeSlot}
         room={
           live
             ? { focus, follow, publish, markers, status: setIssue }
@@ -917,16 +968,20 @@ export default function Workspace({ live }: { live: boolean }) {
         lab={lab}
         replay={prices ? { prices, clock } : undefined}
         asset={asset}
-        price={failed || watching ? undefined : price}
-        updated={feed?.updated}
+        price={failed || watching || switching ? undefined : price}
+        updated={switching ? undefined : feed?.updated}
       >
         {live ? (
-          <AskAI
-            asset={asset}
-            interval={interval}
-            key={asset + interval}
-            bars={failed ? undefined : feed?.bars}
-          />
+          (account, owners) => (
+            <AskAI
+              account={account}
+              owners={owners}
+              asset={asset}
+              interval={interval}
+              key={asset + interval}
+              bars={failed || switching ? undefined : feed?.bars}
+            />
+          )
         ) : (
           <div className="dock glass replay-controls">
             <strong className="synthetic" title={sourceLabel(run)}>
@@ -1033,7 +1088,7 @@ export default function Workspace({ live }: { live: boolean }) {
               )}
             </time>
           </div>
-        )}{" "}
+        )}
       </TradeDock>
     </main>
   );

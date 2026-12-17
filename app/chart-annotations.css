@@ -1,0 +1,42 @@
+.agent-caption {
+  padding: 5px 8px;
+  box-sizing: border-box;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 16px;
+  color: #fffaf6;
+  background: #19191ddb;
+  border: 1px solid;
+  border-radius: 10px;
+  backdrop-filter: blur(14px);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .agent-mark {
+    animation: mark-enter 0.32s ease both;
+  }
+  .agent-mark > [pathLength] {
+    stroke-dasharray: 1;
+    animation: mark-trace 0.46s ease-out both;
+  }
+  .agent-caption {
+    animation: mark-enter 0.28s 0.12s ease both;
+  }
+}
+@keyframes mark-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes mark-trace {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}

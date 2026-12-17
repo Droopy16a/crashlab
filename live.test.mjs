@@ -75,33 +75,21 @@ test("expired commands, missing quotes and excessive margin cannot open trades",
     assert.equal(outcome.account.positions.length, 0);
   }
 });
-test("live bridge dispatches once to one tab and waits for acknowledgement", async () => {
-  const tab = crypto.randomUUID();
-  const send = (data, headers = {}) =>
+test("live bridge serves the shared account without waiting for browser acknowledgement", async () => {
+  const send = (op, headers = {}) =>
     POST(
       new Request("http://localhost:3000/api/live", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...headers },
-        body: JSON.stringify(data),
+        body: JSON.stringify({ op }),
       }),
     );
-  const poll = (ack) => send({ op: "poll", tab, ack });
-  const request = () =>
-    send(
-      { op: "live", action: "read", asset: "ETH" },
-      { "x-mcp-bridge": crypto.randomUUID() },
-    );
-  assert.equal((await request()).status, 409);
-  await poll();
+  assert.equal((await send("get_risk")).status, 403);
+  const r = await send("get_risk", { "x-mcp-bridge": crypto.randomUUID() });
+  assert.equal((await r.json()).available, 10000);
   assert.equal(
-    (await send({ op: "poll", tab: crypto.randomUUID() })).status,
-    409,
+    (await send("manual", { "x-mcp-bridge": crypto.randomUUID() })).status,
+    403,
   );
-  const pending = request();
-  await new Promise((resolve) => setImmediate(resolve));
-  const item = await (await poll()).json();
-  assert.equal(item.asset, "ETH");
-  assert.equal(await (await poll()).json(), null);
-  await poll({ key: item.key, result: { price: 42 } });
-  assert.deepEqual(await (await pending).json(), { price: 42 });
+  assert.equal((await send("poll")).status, 403);
 });

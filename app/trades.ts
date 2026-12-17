@@ -9,6 +9,8 @@ export type Order = {
   side: "Long" | "Short";
   kind: "Market" | "Limit" | "Stop";
   target: number;
+  timeInForce?: "GTC" | "IOC" | "FOK";
+  postOnly?: boolean;
   margin: number;
   leverage: number;
   sl?: number;
@@ -31,7 +33,9 @@ export const defaultExecution = {
   outageStart: 0,
   outageEnd: 0,
 };
-export type ExecutionSettings = typeof defaultExecution;
+export type ExecutionSettings = typeof defaultExecution & {
+  makerFeeBps?: number;
+};
 export type Execution = ExecutionSettings & {
   stress?: {
     start: number;
@@ -40,7 +44,18 @@ export type Execution = ExecutionSettings & {
   };
 };
 
+export type FillEvidence = {
+  requested: number;
+  unit: "quote" | "base";
+  levels: [number, number][];
+  liquidity?: "maker" | "taker";
+  impactBps: number;
+};
 export type Position = Order & {
+  queueAhead?: number;
+  favorablePct?: number;
+  adversePct?: number;
+  entryFill?: FillEvidence;
   id: number;
   entry?: number;
   requestedMargin?: number;
@@ -65,6 +80,10 @@ export type TradeRecord = Pick<
   exit: number;
   opened: number;
   closed: number;
+  favorablePct?: number;
+  adversePct?: number;
+  entryFill?: FillEvidence;
+  exitFill?: FillEvidence;
   impactBps?: number;
   pnl: number;
   fees: number;
@@ -83,6 +102,7 @@ export type TickFill = {
   action: "entry" | "exit";
 };
 export type Account = {
+  lastPrint?: Partial<Record<Asset, number>>;
   books?: Record<string, Liquidity | undefined>;
   fills?: TickFill[];
   tick?: { index: number; asset: Asset };
@@ -104,10 +124,14 @@ export type Account = {
 
 function checkSettings(s: ExecutionSettings) {
   if (
-    (Object.keys(defaultExecution) as (keyof ExecutionSettings)[]).some(
+    (Object.keys(defaultExecution) as (keyof typeof defaultExecution)[]).some(
       (key) =>
         !Number.isFinite(s[key]) || Math.abs(s[key]) > Number.MAX_SAFE_INTEGER,
     ) ||
+    (s.makerFeeBps !== undefined &&
+      (!Number.isFinite(s.makerFeeBps) ||
+        s.makerFeeBps < 0 ||
+        s.makerFeeBps >= 10000)) ||
     s.feeBps < 0 ||
     s.feeBps >= 10000 ||
     s.spreadBps < 0 ||
@@ -207,6 +231,7 @@ export function validate(
   price: number,
   balance: number,
   s: ExecutionSettings = defaultExecution,
+  liveDepth = false,
 ) {
   const d = direction(o);
   if (!validPrice(price)) return "Waiting for a fresh price";
@@ -226,7 +251,28 @@ export function validate(
   if (!validPrice(o.target)) return "Enter a valid entry price.";
   const target = o.kind === "Market" ? price : o.target;
   const above = o.kind === "Stop" ? d === 1 : d === -1;
-  if (o.kind !== "Market" && (above ? target <= price : target >= price))
+  if (
+    o.timeInForce !== undefined &&
+    (!["GTC", "IOC", "FOK"].includes(o.timeInForce) ||
+      !liveDepth ||
+      o.kind === "Stop" ||
+      (o.kind === "Market" && o.timeInForce === "GTC"))
+  )
+    return "Invalid time in force";
+  if (
+    o.postOnly !== undefined &&
+    (typeof o.postOnly !== "boolean" ||
+      (o.postOnly &&
+        (!liveDepth ||
+          o.kind !== "Limit" ||
+          (o.timeInForce ?? "GTC") !== "GTC")))
+  )
+    return "Post-only requires a resting GTC limit";
+  if (
+    !(liveDepth && o.kind === "Limit") &&
+    o.kind !== "Market" &&
+    (above ? target <= price : target >= price)
+  )
     return (
       o.kind + " price must be " + (above ? "above" : "below") + " market."
     );
@@ -347,16 +393,163 @@ function reject(a: Account, reason: string) {
   };
 }
 
+export function bookError(a: Account, order: Order) {
+  const book = a.books?.[order.asset];
+  if (!book?.active) return "Waiting for fresh depth";
+  if (order.kind === "Stop") return;
+  const buy = order.side === "Long";
+  const requested = order.margin * order.leverage;
+  const match = sweep(
+    book,
+    buy,
+    requested,
+    false,
+    order.kind === "Limit" ? order.target : undefined,
+  );
+  const best = (buy ? book.source.asks : book.source.bids)[0]?.[0];
+  if (order.postOnly && best && direction(order) * (order.target - best) >= 0)
+    return "Post-only would cross the book";
+  if (order.timeInForce === "FOK" && match.cost < requested * (1 - 1e-10))
+    return "FOK requires enough visible depth for the entire order";
+  if (order.kind === "Market" && !match.quantity) return "No visible liquidity";
+}
+
+// Resting orders only advance on an eligible aggressor print. A print
+// through the limit clears displayed priority, but still caps our fills at
+// the observed base volume. We do not infer cancellations from depth changes.
+export function applyPrint(
+  a: Account,
+  asset: string,
+  print: {
+    id: number;
+    time: number;
+    price: number;
+    quantity: number;
+    buyerMaker: boolean;
+  },
+): Account {
+  if (
+    !a.books?.[asset]?.active ||
+    !Number.isSafeInteger(print.id) ||
+    print.id <= (a.lastPrint?.[asset] ?? -1) ||
+    !validPrice(print.price) ||
+    !validPrice(print.quantity) ||
+    !Number.isSafeInteger(print.time) ||
+    typeof print.buyerMaker !== "boolean"
+  )
+    return a;
+  const side = print.buyerMaker ? "Long" : "Short";
+  const eligible = a.positions
+    .filter(
+      (p) =>
+        p.asset === asset &&
+        p.side === side &&
+        p.queueAhead !== undefined &&
+        !p.entry &&
+        print.time >= (p.readyAt ?? 0) &&
+        (p.cancelAt === undefined || print.time < p.cancelAt) &&
+        (print.price - p.target) * direction(p) <= 0,
+    )
+    .sort((x, y) => direction(x) * (y.target - x.target) || x.id - y.id);
+  if (!eligible.length) return a;
+  const s = executionAt(a);
+  const positions = [...a.positions];
+  let remaining = print.quantity,
+    nextId = a.nextId,
+    aheadConsumed = 0,
+    result = a.result;
+  for (const p of eligible) {
+    const index = positions.indexOf(p);
+    const atPrice = p.target === print.price;
+    const ahead = atPrice ? Math.max(0, p.queueAhead! - aheadConsumed) : 0;
+    const cleared = Math.min(remaining, ahead);
+    aheadConsumed += cleared;
+    remaining -= cleared;
+    const margin = Math.min(p.margin, (remaining * p.target) / p.leverage);
+    const quantity = (margin * p.leverage) / p.target;
+    const partial = p.margin - margin > 1e-10;
+    if (partial)
+      positions[index] = {
+        ...p,
+        queueAhead: ahead - cleared,
+        margin: p.margin - margin,
+      };
+    else positions.splice(index, 1);
+    if (margin <= 0) continue;
+    remaining = Math.max(0, remaining - quantity);
+    const existing = positions.find(
+      (q) =>
+        q.orderId === p.id &&
+        q.entryFill?.liquidity === "maker" &&
+        q.tp === p.tp &&
+        q.sl === p.sl &&
+        !q.exitReason &&
+        q.closeAt === undefined,
+    );
+    const total = margin + (existing?.margin ?? 0);
+    const lot: Position = {
+      ...p,
+      ...existing,
+      margin: total,
+      queueAhead: undefined,
+      cancelAt: undefined,
+      orderId: p.id,
+      id: existing?.id ?? (partial ? nextId++ : p.id),
+      entry: p.target,
+      opened: existing?.opened ?? print.time,
+      entryTradeId: existing?.entryTradeId ?? print.id,
+      execution: s,
+      impactBps: 0,
+      entryFeeBps:
+        ((existing?.margin ?? 0) * (existing?.entryFeeBps ?? 0) +
+          margin * (s.makerFeeBps ?? s.feeBps)) /
+        total,
+      entryFill: {
+        liquidity: "maker",
+        unit: "quote",
+        impactBps: 0,
+        levels: [[p.target, (total * p.leverage) / p.target]],
+        requested:
+          total * p.leverage + (partial ? (p.margin - margin) * p.leverage : 0),
+      },
+    };
+    if (existing) positions[positions.indexOf(existing)] = lot;
+    else positions.unshift(lot);
+    result =
+      "Maker fill · " +
+      (margin * p.leverage).toFixed(2) +
+      " " +
+      a.currency +
+      (partial ? " · remainder pending" : "");
+  }
+  return snapshot(
+    {
+      ...a,
+      positions,
+      result,
+      nextId,
+      clock: Math.max(a.clock, print.time),
+      lastPrint: { ...a.lastPrint, [asset]: print.id },
+    },
+    { [asset]: print.price },
+  );
+}
+
 export function place(a: Account, o: Order, price: number): Account {
   const s = executionAt(a);
   if (a.tick && o.asset !== a.tick.asset) return a;
-  if (validate(o, price, available(a), s)) return a;
+  if (validate(o, price, available(a), s, !!a.books)) return a;
   if (offline(s, a.clock)) return reject(a, "Exchange unavailable");
   if (draw(s.seed, a.nextId) < s.rejectionPct / 100)
     return reject(a, "Simulated rejection");
   // Only accept order intent; execution state is always assigned here.
   const { asset, side, kind, margin, leverage, target, sl, tp } = o;
+  if (a.books) {
+    const error = bookError(a, o);
+    if (error) return reject(a, error);
+  }
   const order: Position = {
+    ...(a.books ? { postOnly: o.postOnly, timeInForce: o.timeInForce } : {}),
     asset,
     side,
     kind,
@@ -374,7 +567,12 @@ export function place(a: Account, o: Order, price: number): Account {
     positions: [order, ...a.positions],
     result: undefined,
   };
-  if (a.tick || o.kind !== "Market" || s.latency) return next;
+  if (
+    a.tick ||
+    (o.kind !== "Market" && !(a.books && o.kind === "Limit")) ||
+    s.latency
+  )
+    return next;
   return snapshot(processQuote(next, o.asset, price), { [o.asset]: price });
 }
 
@@ -488,6 +686,10 @@ function processQuote(
         result = "Order #" + p.id + " cancelled";
         continue;
       }
+      if (p.queueAhead !== undefined) {
+        positions.push(p);
+        continue;
+      }
       const passive = tick && p.kind === "Limit";
       let fill = passive ? p.target : executionPrice(price, d, s);
       if (
@@ -522,12 +724,48 @@ function processQuote(
           false,
           p.kind === "Limit" ? p.target : undefined,
         );
+
+        const immediate = p.timeInForce === "IOC" || p.timeInForce === "FOK";
+        if (
+          (p.timeInForce === "FOK" &&
+            match.cost < p.margin * p.leverage * (1 - 1e-10)) ||
+          (p.postOnly && match.quantity > 0)
+        ) {
+          changed = true;
+          result = "Entry cancelled · execution conditions not met";
+          continue;
+        }
+        if (
+          p.kind === "Limit" &&
+          !immediate &&
+          match.cost < p.margin * p.leverage
+        ) {
+          p = {
+            ...p,
+            queueAhead:
+              book?.[d === 1 ? "bids" : "asks"].find(
+                ([price]) => price === p.target,
+              )?.[1] ?? 0,
+          };
+          changed = true;
+        }
         capacity = match.cost;
         if (capacity > 1e-8) {
           book = match.book;
           fill = match.average;
-          p = { ...p, impactBps: match.impact, requestedMargin: p.margin };
-        } else if (p.kind === "Market") {
+          p = {
+            ...p,
+            entryFill: {
+              requested: p.margin * p.leverage,
+              unit: "quote",
+              liquidity: "taker",
+              levels: match.fills,
+              impactBps: match.impact,
+            },
+            impactBps: match.impact,
+            requestedMargin: p.margin,
+          };
+        } else if (p.kind === "Market" || immediate) {
           changed = true;
           result = "No executable depth · order cancelled";
           continue;
@@ -546,7 +784,13 @@ function processQuote(
       remaining = Math.max(0, remaining - (margin * p.leverage) / fill);
       changed = true;
       const orderId = p.id;
-      if (a.books && p.kind !== "Limit" && p.margin - margin > 1e-10) {
+      if (
+        a.books &&
+        (p.kind !== "Limit" ||
+          p.timeInForce === "IOC" ||
+          p.timeInForce === "FOK") &&
+        p.margin - margin > 1e-10
+      ) {
         p = { ...p, margin };
         result =
           "Partial fill · " +
@@ -556,7 +800,11 @@ function processQuote(
         positions.push({
           ...p,
           ...(a.books
-            ? { impactBps: undefined, requestedMargin: undefined }
+            ? {
+                entryFill: undefined,
+                impactBps: undefined,
+                requestedMargin: undefined,
+              }
             : {}),
           margin: p.margin - margin,
           triggered: true,
@@ -567,9 +815,14 @@ function processQuote(
       p = {
         ...p,
         entry: fill,
-        ...(tick ? { entryTradeId: tick.id, orderId } : {}),
+        ...(tick
+          ? { entryTradeId: tick.id, orderId }
+          : a.books
+            ? { queueAhead: undefined, orderId }
+            : {}),
         opened: a.clock,
-        entryFeeBps: s.feeBps,
+        entryFeeBps:
+          tick && p.kind === "Limit" ? (s.makerFeeBps ?? s.feeBps) : s.feeBps,
         execution: s,
         cancelAt: undefined,
       };
@@ -597,6 +850,17 @@ function processQuote(
       p = { ...p, closeAt: a.clock + s.latency };
       result = "Close requested";
       changed = true;
+    }
+    if (a.books && p.entry) {
+      const move = 100 * d * (price / p.entry - 1);
+      if (move > (p.favorablePct ?? 0) || move < (p.adversePct ?? 0)) {
+        p = {
+          ...p,
+          favorablePct: Math.max(move, p.favorablePct ?? 0),
+          adversePct: Math.min(move, p.adversePct ?? 0),
+        };
+        changed = true;
+      }
     }
     const pnl = profit(p, price, s);
     const reason =
@@ -652,7 +916,7 @@ function processQuote(
       remaining = Math.max(0, remaining - volume);
     }
     let exit = price,
-      impact: number | undefined;
+      exitFill: FillEvidence | undefined;
     if (a.books) {
       const requested = (p.margin * p.leverage) / p.entry!;
       const match = sweep(book, d === -1, requested, true);
@@ -663,7 +927,13 @@ function processQuote(
       }
       book = match.book;
       exit = match.average;
-      impact = match.impact;
+      exitFill = {
+        requested,
+        unit: "base",
+        liquidity: "taker",
+        levels: match.fills,
+        impactBps: match.impact,
+      };
       if (match.quantity < requested * (1 - 1e-10)) {
         const margin = (p.margin * match.quantity) / requested;
         positions.push({ ...p, margin: p.margin - margin, exitReason: reason });
@@ -672,7 +942,12 @@ function processQuote(
     }
     const record = closeRecord(p, exit, s, a.clock, reason);
     if (a.books) {
-      record.impactBps = impact;
+      record.favorablePct = p.favorablePct;
+      record.adversePct = p.adversePct;
+      record.entryTradeId = p.entryTradeId;
+      record.entryFill = p.entryFill;
+      record.exitFill = exitFill;
+      record.impactBps = exitFill?.impactBps;
       record.orderId = p.orderId ?? p.id;
     }
     if (tick) {
@@ -691,7 +966,9 @@ function processQuote(
     balance += record.pnl;
     closed.push(record);
     result =
-      (a.books && p.orderId !== undefined ? "Partial exit · " : "#") +
+      (a.books && p.orderId !== undefined && p.id !== p.orderId
+        ? "Partial exit · "
+        : "#") +
       p.id +
       " " +
       p.asset +

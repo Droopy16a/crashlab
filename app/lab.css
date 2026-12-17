@@ -800,6 +800,19 @@ article.chart-area.following {
   .following .live-follow span {
     animation: agent-label-in 220ms var(--settle);
   }
+  .following .plot {
+    transition: opacity 200ms ease-out;
+    animation: market-arrive 280ms var(--settle);
+  }
+  .following[data-switching="true"] .plot {
+    opacity: 0.62;
+  }
+  @keyframes market-arrive {
+    from {
+      opacity: 0.62;
+      translate: 4px 0;
+    }
+  }
   article.chart-area.following[data-leaving="true"] {
     margin-top: 0;
     transition-duration: 150ms;
@@ -826,5 +839,110 @@ article.chart-area.following {
   from {
     opacity: 0;
     transform: translateY(3px);
+  }
+}
+
+.intelligence {
+  margin: 8px 0 20px;
+  padding: 18px;
+  border: 1px solid #fff2;
+  background: linear-gradient(135deg, #fff1, transparent 65%), #110e121f;
+  border-radius: 21px;
+  font-variant-numeric: tabular-nums;
+}
+.lab .intelligence h3,
+.intel-row,
+.intel-event > div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+}
+.intelligence .source-switch {
+  margin: 16px 0;
+  background: #0002;
+}
+.intelligence button,
+.intelligence select {
+  font: inherit;
+  color: inherit;
+  font-size: 12px;
+  border-radius: 20px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0 12px;
+  height: 34px;
+}
+.intelligence select,
+.intel-row button {
+  background: #ffffff0d;
+  border: 1px solid #fff2;
+}
+.intelligence select {
+  width: 100%;
+}
+.intelligence option {
+  background: #272324;
+}
+.intel-row,
+.intel-event > div {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.intel-row select {
+  width: auto;
+}
+.intel-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin: 16px 0 6px;
+  gap: 10px;
+}
+.intel-stats strong {
+  display: block;
+  font-size: clamp(14px, 2vw, 20px);
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.intelligence small,
+.intel-event time {
+  font-size: 11px;
+  color: #fff9f3ae;
+}
+.intel-feed {
+  max-height: 270px;
+  overflow: auto;
+  scrollbar-width: thin;
+  margin-top: 12px;
+}
+.intel-event {
+  padding: 11px 0;
+  border-top: 1px solid #ffffff17;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.intel-event strong {
+  font-weight: 550;
+  text-transform: capitalize;
+}
+.intel-event small {
+  display: block;
+  margin: 4px 0 0;
+}
+.intelligence summary {
+  cursor: pointer;
+}
+@media (max-width: 550px) {
+  .agent-presence {
+    padding: 14px 12px 0;
+  }
+  .intelligence {
+    padding: 12px;
+  }
+  .intel-stats {
+    gap: 4px;
+  }
+  .intelligence button {
+    padding: 0 7px;
   }
 }

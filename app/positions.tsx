@@ -1,3 +1,4 @@
+import type { LiveRule, Send } from "./use-live-agents";
 import { freshBook, sweep, type Liquidity } from "./liquidity";
 import { useExitValue } from "./use-exit-value";
 import { useState, type Dispatch, type SetStateAction } from "react";
@@ -25,6 +26,7 @@ import {
 import "./positions.css";
 
 type Quote = {
+  depth?: import("./liquidity").Depth;
   bid?: number;
   ask?: number;
   exchangeTime?: number;
@@ -34,6 +36,8 @@ type Quote = {
 export type Quotes = Partial<Record<Asset, Quote | undefined>>;
 type Setter = Dispatch<SetStateAction<Account>>;
 type Props = {
+  rules?: LiveRule[];
+  send?: Send;
   owners?: import("./live").Owners;
   focus?: string;
   account: Account;
@@ -53,6 +57,8 @@ export function Holding({
   settings,
   blocked,
   setAccount,
+  send,
+  rules,
 }: {
   book?: Liquidity;
   owner?: string;
@@ -62,10 +68,13 @@ export function Holding({
   settings: ExecutionSettings;
   blocked: boolean;
   setAccount?: Setter;
+  send?: Send;
+  rules?: LiveRule[];
 }) {
   const [mode, setMode] = useState<"edit" | "close" | "details" | null>(null);
   const [tp, take] = useState("");
   const [sl, stop] = useState("");
+  const [limit, change] = useState(String(p.target));
   const [stale, warn] = useState(false);
   const price = quote?.price;
   const quantity = p.entry ? (p.margin * p.leverage) / p.entry : 0;
@@ -78,7 +87,14 @@ export function Holding({
     tp: tp ? Number(tp) : undefined,
     sl: sl ? Number(sl) : undefined,
   };
-  const error = mode === "edit" ? exitError(p, exits, price) : undefined;
+  const error =
+    mode === "edit"
+      ? p.entry
+        ? exitError(p, exits, price)
+        : !(Number(limit) > 0)
+          ? "Choose a positive order price"
+          : undefined
+      : undefined;
   function submit() {
     if (
       p.entry &&
@@ -90,6 +106,22 @@ export function Holding({
       return;
     }
     if (error || !setAccount) return;
+    if (send) {
+      send({
+        action: mode === "edit" ? "modify" : p.entry ? "close" : "cancel",
+        id: p.id,
+        ...(mode === "edit"
+          ? {
+              ...exits,
+              clearTp: !tp,
+              clearSl: !sl,
+              ...(!p.entry ? { target: Number(limit) } : {}),
+            }
+          : {}),
+      });
+      setMode(null);
+      return;
+    }
     const now = Date.now();
     setAccount((a) =>
       !p.entry
@@ -162,6 +194,20 @@ export function Holding({
             ) : null}
           </>
         )}
+        {p.queueAhead !== undefined && (
+          <>
+            <dt>Queue ahead</dt>
+            <dd>
+              {quoteText(p.queueAhead)} {p.asset}
+            </dd>
+          </>
+        )}
+        {p.entryFill?.liquidity && (
+          <>
+            <dt>Liquidity</dt>
+            <dd>{p.entryFill.liquidity}</dd>
+          </>
+        )}
         <dt>Market</dt>
         <dd>{price ? quoteText(price) : "Offline"}</dd>
         <dt>Size · {currency}</dt>
@@ -195,6 +241,40 @@ export function Holding({
           </>
         )}
       </dl>
+      {rules
+        ?.filter((r) => r.id === p.id)
+        .map((r) => (
+          <div className="condition" key={r.key}>
+            <span>
+              {r.event === "flow_reversal"
+                ? "Buy share " +
+                  (p.side === "Long" ? "≤ " : "≥ ") +
+                  priceText(r.threshold * 100) +
+                  "%"
+                : "Adverse move " + r.threshold + " bps"}{" "}
+              · {r.persistenceSeconds}s
+            </span>
+            <button
+              disabled={blocked}
+              onClick={() => send?.({ op: "cancel_condition", key: r.key })}
+            >
+              Disarm
+            </button>
+          </div>
+        ))}
+      {mode === "edit" && !p.entry && (
+        <div className="exit-fields">
+          <label>
+            Replace at
+            <input
+              type="number"
+              step="any"
+              value={limit}
+              onChange={(e) => change(e.target.value)}
+            />
+          </label>
+        </div>
+      )}
       {mode === "edit" && (
         <div className="exit-fields">
           <label>
@@ -252,7 +332,9 @@ export function Holding({
               onClick={submit}
             >
               {mode === "edit"
-                ? "Save exits"
+                ? p.entry
+                  ? "Save exits"
+                  : "Replace"
                 : p.entry
                   ? "Confirm close"
                   : "Confirm cancel"}
@@ -266,7 +348,7 @@ export function Holding({
             >
               {mode ? "Less" : "Details"}
             </button>
-            {setAccount && p.entry && !p.exitReason && !p.closeAt && (
+            {setAccount && (p.entry || send) && !p.exitReason && !p.closeAt && (
               <button
                 title="Edit take profit and stop loss"
                 onClick={() => {
@@ -275,7 +357,7 @@ export function Holding({
                   setMode("edit");
                 }}
               >
-                TP / SL
+                {p.entry ? "TP / SL" : "Edit"}
               </button>
             )}
             {setAccount && (
@@ -300,12 +382,14 @@ export default function Positions({
   quotes,
   blocked,
   setAccount,
+  send,
+  rules,
   expanded,
   expand,
 }: Props) {
   const visible = !!useExitValue(expanded ? true : null, "(max-width: 1000px)");
   const positions = account.positions.filter(
-    (p) => !focus || owners?.[p.id]?.id === focus,
+    (p) => !focus || owners?.[p.orderId ?? p.id]?.id === focus,
   );
   const count = positions.length;
   const open = positions.filter((p) => p.entry).length;
@@ -378,8 +462,10 @@ export default function Positions({
                   book={account.books?.[p.asset]}
                   owner={
                     owners
-                      ? owners[p.id]
-                        ? owners[p.id].name + " #" + owners[p.id].id.slice(0, 6)
+                      ? owners[p.orderId ?? p.id]
+                        ? owners[p.orderId ?? p.id].name +
+                          " #" +
+                          owners[p.orderId ?? p.id].id.slice(0, 6)
                         : "You"
                       : undefined
                   }
@@ -389,6 +475,8 @@ export default function Positions({
                   quote={quotes[p.asset]}
                   settings={executionAt(account)}
                   blocked={blocked}
+                  send={send}
+                  rules={rules}
                   setAccount={setAccount}
                 />
               ))}
@@ -415,6 +503,23 @@ export default function Positions({
             <p>
               {priceText(available(account))} {account.currency} available
             </p>
+            {send && (
+              <button
+                type="button"
+                className="reset-account"
+                disabled={blocked || account.positions.length > 0}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      "Reset this shared simulation to 10,000 USDT? Saved agent journals are kept.",
+                    )
+                  )
+                    send({ op: "execution_settings", reset: true });
+                }}
+              >
+                Reset account
+              </button>
+            )}
           </div>
         </>
       )}
