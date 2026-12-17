@@ -249,42 +249,46 @@ async function page(
   const hit = cached.get(key);
   if (hit) return hit;
   const from = epoch + first * minuteMs;
-  const params = new URLSearchParams({
-    symbol: asset + "USDT",
-    interval: "1m",
-    startTime: String(from),
-    endTime: String(from + count * minuteMs - 1),
-    limit: String(count),
+  const response = await fetch("https://api.hyperliquid.xyz/info", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "candleSnapshot",
+      req: {
+        coin: asset,
+        interval: "1m",
+        startTime: from,
+        endTime: from + count * minuteMs - 1,
+      },
+    }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
   });
-  const response = await fetch(
-    "https://data-api.binance.vision/api/v3/klines?" + params,
-    { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) },
-  );
   if (!response.ok)
-    throw new Error("Binance history unavailable (" + response.status + ").");
+    throw Error("Hyperliquid history unavailable (" + response.status + ").");
   const raw: unknown = await response.json();
   const problem =
     "Incomplete " +
     asset +
-    "/USDT history. Select another period with ten prior days of data.";
+    " history. Choose a start within the last 59 hours with a full prior day of data.";
   if (!Array.isArray(raw) || raw.length !== count) throw new Error(problem);
   const result = raw.map((row, i) => {
     const timestamp = from + i * minuteMs;
     if (
-      !Array.isArray(row) ||
-      row[0] !== timestamp ||
-      row[6] !== timestamp + minuteMs - 1 ||
-      !row
-        .slice(1, 6)
-        .every(
-          (value) =>
-            typeof value === "string" &&
-            value.trim() &&
-            Number.isFinite(Number(value)),
-        )
+      !row ||
+      row.s !== asset ||
+      row.i !== "1m" ||
+      row.t !== timestamp ||
+      row.T !== timestamp + minuteMs - 1
     )
-      throw new Error(problem);
-    const [open, high, low, close, volume] = row.slice(1, 6).map(Number);
+      throw Error(problem);
+    const fields = [row.o, row.h, row.l, row.c, row.v];
+    if (
+      !fields.every(
+        (x) => typeof x === "string" && x.trim() && Number.isFinite(+x),
+      )
+    )
+      throw Error(problem);
+    const [open, high, low, close, volume] = fields.map(Number);
     if (
       low <= 0 ||
       low > Math.min(open, close) ||
@@ -294,7 +298,7 @@ async function page(
       throw new Error(problem);
     return { time: first + i, open, high, low, close, volume };
   });
-  if (cached.size >= 108) cached.delete(cached.keys().next().value!);
+  if (cached.size >= 24) cached.delete(cached.keys().next().value!);
   cached.set(key, result);
   return result;
 }
@@ -318,28 +322,14 @@ export async function historical(
     ? AbortSignal.any([signal, stop.signal])
     : stop.signal;
   const total = start + c.duration;
-  const jobs = selected.flatMap((asset) =>
-    Array.from({ length: Math.ceil(total / 1000) }, (_, index) => ({
-      asset,
-      first: index * 1000,
-    })),
-  );
-  async function work() {
-    for (let job = jobs.shift(); job; job = jobs.shift()) {
-      combined.throwIfAborted();
-      const { asset, first } = job;
-      const candles = await page(
-        asset,
-        epoch,
-        first,
-        Math.min(1000, total - first),
-        combined,
-      );
-      for (const bar of candles) prices[asset][bar.time] = { ...bar };
-    }
-  }
   try {
-    await Promise.all(Array.from({ length: 4 }, work));
+    await Promise.all(
+      selected.map(async (asset) => {
+        combined.throwIfAborted();
+        const rows = await page(asset, epoch, 0, total, combined);
+        prices[asset] = rows.map((bar) => ({ ...bar }));
+      }),
+    );
     combined.throwIfAborted();
     return dataset(c, epoch, prices);
   } catch (error) {

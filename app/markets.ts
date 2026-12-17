@@ -53,31 +53,21 @@ export const names: Record<string, string> = {
   CRV: "Curve",
   RUNE: "THORChain",
   BONK: "Bonk",
-  BUSD: "Binance USD",
+  HYPE: "Hyperliquid",
+  kPEPE: "Pepe",
+  kSHIB: "Shiba Inu",
+  kBONK: "Bonk",
   MKR: "Maker",
   STX: "Stacks",
 };
 export const validAsset = (v: unknown): v is string =>
-  typeof v === "string" && /^[A-Z0-9\p{Script=Han}]{1,24}$/u.test(v);
+  typeof v === "string" && /^k?[A-Z0-9]{1,24}$/.test(v);
 export function marketList(data: {
-  symbols?: {
-    status: string;
-    symbol: string;
-    quoteAsset: string;
-    baseAsset: string;
-    isSpotTradingAllowed: boolean;
-  }[];
+  universe?: { name: string; isDelisted?: boolean }[];
 }) {
-  const list = data.symbols
-    ?.filter(
-      (s) =>
-        s.status === "TRADING" &&
-        s.isSpotTradingAllowed &&
-        s.quoteAsset === "USDT" &&
-        validAsset(s.baseAsset) &&
-        s.symbol === s.baseAsset + "USDT",
-    )
-    .map((s) => s.baseAsset);
+  const list = data.universe
+    ?.filter((m) => !m.isDelisted && validAsset(m.name))
+    .map((m) => m.name);
   if (!list?.length) throw Error("No markets");
   return [...new Set(list)].sort();
 }
@@ -85,19 +75,21 @@ export function matches(list: string[], query: string) {
   const key = query.toUpperCase().replace(/[\s/_-]/g, "");
   if (!key) return list;
   const rank = (a: string) =>
-    a === key || a + "USDT" === key
+    a.toUpperCase() === key ||
+    a.toUpperCase() + "USDC" === key ||
+    a.toUpperCase() + "USD" === key
       ? 0
-      : a.startsWith(key)
+      : a.toUpperCase().startsWith(key)
         ? 1
         : names[a]?.toUpperCase().replace(/\s/g, "").startsWith(key)
           ? 2
-          : a.includes(key) ||
+          : a.toUpperCase().includes(key) ||
               names[a]?.toUpperCase().replace(/\s/g, "").includes(key)
             ? 3
             : 4;
   return list.filter((a) => rank(a) < 4).sort((a, b) => rank(a) - rank(b));
 }
-const storage = "crashlab.markets.v1";
+const storage = "safewreck.markets.v1";
 export function savedMarkets() {
   try {
     const items = JSON.parse(localStorage.getItem(storage) ?? "null");

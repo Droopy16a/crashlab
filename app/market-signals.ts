@@ -116,13 +116,16 @@ export function distribution(
   const step = horizonSeconds === 30 ? 1 : 60,
     h = horizonSeconds / step,
     n = step === 1 ? 30 : 5;
-  const now = flowWindow(bars, n);
+  const now = bars.length >= n ? flowWindow(bars, n) : null;
   const candidates = [];
   for (let i = bars.length - n - h; i > n; i -= h) {
     const prior = flowWindow(bars.slice(i - n - 1, i), n);
-    if (prior.buyShare === null || now.buyShare === null) continue;
+    if (!now) continue;
+    const signed =
+      Number.isFinite(now.buyShare) && Number.isFinite(prior.buyShare);
+    if (step === 1 && !signed) continue;
     const distance = Math.hypot(
-      (prior.buyShare - now.buyShare) / 0.2,
+      signed ? (prior.buyShare! - now.buyShare!) / 0.2 : 0,
       (prior.returnBps - now.returnBps) / Math.max(1, now.realizedVolBps),
       Math.log((1 + prior.realizedVolBps) / (1 + now.realizedVolBps)),
     );
@@ -148,7 +151,7 @@ export function distribution(
         };
   return {
     horizonSeconds,
-    asOf: bars.at(-1)!.end,
+    asOf: bars.at(-1)?.end ?? null,
     lookbackSeconds: n * step,
     matches,
     meanBps: mean,

@@ -9,9 +9,12 @@ let database: DatabaseSync | undefined;
 function db() {
   if (database) return database;
   const dir =
-    process.env.MARKETCRASHLAB_DATA_DIR || join(process.cwd(), ".crashlab");
+    process.env.SAFEWRECK_DATA_DIR ||
+    process.env.MARKETCRASHLAB_DATA_DIR ||
+    join(process.cwd(), ".crashlab");
   const testing =
-    process.env.NODE_TEST_CONTEXT && !process.env.MARKETCRASHLAB_DATA_DIR;
+    process.env.NODE_TEST_CONTEXT &&
+    !(process.env.SAFEWRECK_DATA_DIR || process.env.MARKETCRASHLAB_DATA_DIR);
   if (!testing) mkdirSync(dir, { recursive: true });
   const connection = new DatabaseSync(
     testing ? ":memory:" : join(dir, "agents.sqlite"),

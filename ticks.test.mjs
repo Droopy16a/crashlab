@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { deflateRawSync } from "node:zlib";
+
 import { readTrades } from "./app/archive.ts";
 import {
   cursorAt,
@@ -161,46 +161,33 @@ test("agent execution and validation use the actual intraminute path", () => {
   bars[start].volume = 31;
   assert.throws(() => verifyTape(t, bars));
 });
-test("daily archive parser handles ms and µs, rejects skipped IDs and excludes the right boundary", async () => {
-  const read = async (lines) => {
-    const payload = deflateRawSync(
-      lines
-        .map(
-          ([id, time]) => [id, 1, 1, 1, time, "True", "True"].join(",") + "\n",
-        )
-        .join(""),
-    );
-    const header = Buffer.alloc(30);
-    header.writeUInt32LE(0x04034b50);
-    header.writeUInt16LE(8, 8);
-    header.writeUInt32LE(payload.length, 18);
-    const rows = [];
-    await readTrades(
-      Buffer.concat([header, payload]),
-      from,
-      from + minuteUs,
-      new AbortController().signal,
-      rows,
-    );
-    return rows;
+test("Hyperliquid trades preserve ties and side, exclude boundary and reject duplicates", async () => {
+  const time = from / 1000;
+  const trade = {
+    time,
+    coin: "BTC",
+    side: "A",
+    px: "100",
+    sz: "0.25",
+    tid: 48,
   };
-  const rows = await read([
-    [1, from / 1000],
-    [2, from + 1],
-    [3, from + minuteUs],
-  ]);
+  const second = { ...trade, tid: 2, side: "B" };
+  const data = await readTrades(
+    [trade, second, { ...trade, time: time + 60000 }],
+    "BTC",
+    time,
+    1,
+  );
   assert.deepEqual(
-    rows.map((r) => r.us),
-    [from, from + 1],
+    data.rows.map((x) => [x.id, x.buyerMaker]),
+    [
+      [48, true],
+      [2, false],
+    ],
   );
-  await assert.rejects(
-    read([
-      [1, from],
-      [3, from + 1],
-    ]),
-  );
+  await assert.rejects(readTrades([trade, trade], "BTC", time, 1), /Duplicate/);
+  await assert.rejects(readTrades([trade], "ETH", time, 1), /Invalid/);
 });
-
 test("short exits observe latency, and triggered liquidations cannot recover on a later print", () => {
   const t = tape([
     [10, 100, true],

@@ -161,7 +161,7 @@ function syncBook(asset: string, t: Tape) {
 }
 function quote(t: Tape) {
   const last = t.last,
-    bar = t.seconds.at(-1)!;
+    bar = t.seconds.at(-1) ?? t.minutes.at(-1)!;
   return last && last.time >= bar.time
     ? { price: last.price, time: last.time }
     : { price: bar.close, time: bar.end };
@@ -169,7 +169,7 @@ function quote(t: Tape) {
 function listen(asset: string, t: Tape) {
   t.pinned = () => open(asset);
   t.onTick = (print?: TradePrint) => {
-    if (!open(asset) || !t.seconds.length) return;
+    if (!open(asset) || !t.minutes.length) return;
     const before = account;
     if (!syncBook(asset, t)) return;
     const q = quote(t);
@@ -231,6 +231,7 @@ function checkRules(asset: string, t: Tape) {
     const p = account.positions.find((p) => p.id === r.id);
     if (!p?.entry || p.exitReason) continue;
     const flow = r.event === "flow_reversal";
+    if (flow && t.seconds.length < 15) continue;
     const time = flow ? t.seconds.at(-1)!.end : quote(t).time;
     if (
       flow &&

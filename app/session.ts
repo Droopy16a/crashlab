@@ -52,7 +52,7 @@ export function defaultRun(): Run {
   };
 }
 export function sourceLabel(run?: Run) {
-  if (!run) return "Binance Spot";
+  if (!run) return "Hyperliquid Perps";
   if (run.dataset.tape) return "Ticks";
   const s = run.scenario;
   return s.source === "synthetic"
@@ -72,7 +72,7 @@ export function exportFile(name: string, data: unknown) {
   );
   const link = document.createElement("a");
   link.href = url;
-  link.download = "MarketCrashLab-" + name + (csv ? ".csv" : ".json");
+  link.download = "Safewreck-" + name + (csv ? ".csv" : ".json");
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
@@ -83,7 +83,7 @@ async function sessions<T>(
   request: (store: IDBObjectStore) => IDBRequest<T>,
 ): Promise<T> {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const open = indexedDB.open("MarketCrashLab", 1);
+    const open = indexedDB.open("Safewreck", 1);
     open.onupgradeneeded = () => open.result.createObjectStore("sessions");
     open.onsuccess = () => resolve(open.result);
     open.onerror = () => reject(open.error);

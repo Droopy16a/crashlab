@@ -3,33 +3,25 @@ import assert from "node:assert/strict";
 import { marketList, matches, validAsset } from "./app/markets.ts";
 import { quoteText } from "./app/market.ts";
 
-test("market search lists only active USDT spot pairs and removes duplicates", () => {
-  const doge = {
-    baseAsset: "DOGE",
-    quoteAsset: "USDT",
-    symbol: "DOGEUSDT",
-    status: "TRADING",
-    isSpotTradingAllowed: true,
-  };
-  const symbols = [
-    doge,
-    doge,
-    { ...doge, baseAsset: "ETH", quoteAsset: "BTC", symbol: "ETHBTC" },
-    { ...doge, baseAsset: "SOL", symbol: "SOLUSDT", status: "BREAK" },
-    {
-      ...doge,
-      baseAsset: "XRP",
-      symbol: "XRPUSDT",
-      isSpotTradingAllowed: false,
-    },
-  ];
-  assert.deepEqual(marketList({ symbols }), ["DOGE"]);
+test("market search lists active perpetual markets and preserves contract multipliers", () => {
+  assert.deepEqual(
+    marketList({
+      universe: [
+        { name: "BTC" },
+        { name: "BTC" },
+        { name: "kPEPE" },
+        { name: "ETH", isDelisted: true },
+      ],
+    }),
+    ["BTC", "kPEPE"],
+  );
+  assert.deepEqual(matches(["BTC", "kPEPE"], "pepe"), ["kPEPE"]);
   assert.equal(validAsset("../BTC"), false);
   assert.equal(validAsset("1000CAT"), true);
 });
 test("market search ranks exact pairs and supports names, partial terms and empty states", () => {
   const symbols = ["DOGE", "ETH", "ETC", "BTC", "SHIB"];
-  assert.deepEqual(matches(symbols, "doge / usdt"), ["DOGE"]);
+  assert.deepEqual(matches(symbols, "doge / usdc"), ["DOGE"]);
   assert.equal(matches(symbols, "eth")[0], "ETH");
   assert.equal(matches(symbols, "Shiba Inu")[0], "SHIB");
   assert.equal(matches(symbols, "Bitcoin")[0], "BTC");

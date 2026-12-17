@@ -188,7 +188,7 @@ import {
   AgentPositions,
   useAgentMonitor,
 } from "./agent-monitor";
-import { useBinance } from "./use-binance";
+import { useHyperliquid } from "./use-hyperliquid";
 const botColors = [
   "ff8066",
   "ffb454",
@@ -231,7 +231,7 @@ function useFollowMarket(
     setVisit({ scan: incoming, index: 0 });
   }
   const requested = scan?.assets[index] ?? event?.asset ?? ownAsset;
-  const { feed, failed } = useBinance(requested, interval, live, !!event);
+  const { feed, failed } = useHyperliquid(requested, interval, live, !!event);
   const switching = !!feed && feed.asset !== requested;
   const ready = !!feed && !switching;
   useEffect(() => {
@@ -287,7 +287,11 @@ export default function Workspace({ live }: { live: boolean }) {
   const [showNotes, toggleNotes] = useState(true);
 
   useEffect(() => {
-    if (!live) return;
+    if (
+      !live ||
+      !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)
+    )
+      return;
     let stopped = false,
       timer: number;
     async function refresh() {
@@ -448,7 +452,7 @@ export default function Workspace({ live }: { live: boolean }) {
     setSession((n) => n + 1);
     open("");
   }
-  const quote = live || run?.scenario.source === "historical" ? "USDT" : "USD";
+  const quote = live || run?.scenario.source === "historical" ? "USDC" : "USD";
   const status = switching
     ? "Switching"
     : failed
@@ -571,7 +575,9 @@ export default function Workspace({ live }: { live: boolean }) {
       <header>
         <h1>
           <IconActivity size={33} stroke={2.5} />
-          MarketCrashLab
+          <Link href="/pricing" title="Plans and billing">
+            Safewreck
+          </Link>
         </h1>
         {/* <button
           className="search-launch"
@@ -676,7 +682,10 @@ export default function Workspace({ live }: { live: boolean }) {
             <IconSettings />
           </button>
           <section inert={menu !== "settings"}>
-            <strong>General settings</strong>
+            <strong>General settings{live ? " · " + status : ""}</strong>
+            <Link href="/pricing" className="plans-link">
+              Plans & billing ↗
+            </Link>
             <button onClick={() => setGrid(!grid)}>
               Grid lines {grid && <IconCheck />}
             </button>
@@ -857,7 +866,7 @@ export default function Workspace({ live }: { live: boolean }) {
             </span>
             <span>
               {observed.source === "historical" ? (
-                "Binance history · 1m"
+                "Hyperliquid history · 1m"
               ) : (
                 <>
                   Synthetic · {marketEvents[observed.event]} · Seed{" "}
@@ -875,7 +884,7 @@ export default function Workspace({ live }: { live: boolean }) {
         )}
         {!watching && tape && cursor && (
           <div className="print-strip">
-            <span>{tickTime(cursor.us).slice(0, 10)} · Binance Spot</span>
+            <span>{tickTime(cursor.us).slice(0, 10)} · Hyperliquid</span>
             {print ? (
               <>
                 <strong
@@ -905,7 +914,7 @@ export default function Workspace({ live }: { live: boolean }) {
         ) : live && !feed ? (
           <div className="waiting">
             {failed
-              ? "Binance unavailable · Retrying…"
+              ? "Hyperliquid unavailable · Retrying…"
               : "Loading market data…"}
           </div>
         ) : (

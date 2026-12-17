@@ -7,9 +7,10 @@ export type Candle = {
   volume: number;
 };
 
-export const start = 14400;
+// One warm-up day leaves room for a 48h replay within Hyperliquid’s 5,000 candles.
+export const start = 1440;
 export const end = start + 2880;
-export const epoch = Date.UTC(2025, 2, 5, 16);
+export const epoch = Date.UTC(2025, 2, 14, 16);
 export type Asset = string;
 export const assets: readonly Asset[] = ["BTC", "ETH", "SOL"];
 

@@ -163,7 +163,7 @@ export function executeLive(
     };
   };
   if (!Number.isFinite(price) || price <= 0)
-    return reject("Fresh Binance quote unavailable");
+    return reject("Fresh Hyperliquid quote unavailable");
   if (
     account.books &&
     !freshBook(account.books[asset], now) &&

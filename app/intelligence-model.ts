@@ -67,7 +67,9 @@ function key(rows: Sample[], i: number, n: number) {
   return (
     Math.sign(slice.at(-1)!.close - slice[0].open) +
     "/" +
-    Math.sign(slice.reduce((s, b) => s + 2 * b.buy - b.volume, 0))
+    (slice.every((x) => Number.isFinite(x.buy))
+      ? Math.sign(slice.reduce((s, b) => s + 2 * b.buy - b.volume, 0))
+      : "unknown")
   );
 }
 export function stats(moves: number[]) {
@@ -95,6 +97,12 @@ export function evaluate(
 ) {
   const h = seconds === 30 ? 30 : seconds / 60,
     n = seconds === 30 ? 30 : 5;
+  if (rows.length < n)
+    return {
+      long: stats([]),
+      short: stats([]),
+      forward: { ...stats([]), cash: 0 },
+    };
   const target = key(rows, rows.length, n);
   const samples = new Map<string, { end: number; move: number }[]>();
   const tests: number[] = [];

@@ -4,8 +4,24 @@ import { drawingTools } from "./drawing-tools.mjs";
 import { intelligenceTools } from "./intelligence-tools.mjs";
 import { createInterface } from "node:readline";
 const versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const port = process.env.MARKETCRASHLAB_PORT ?? "3000";
+const remote = process.env.SAFEWRECK_URL;
+const token = process.env.SAFEWRECK_TOKEN;
+if (
+  !!remote !== !!token ||
+  (remote && !/^https:\/\/[a-zA-Z0-9.-]+(:[0-9]+)?\/?$/.test(remote))
+)
+  throw Error(
+    "Remote Safewreck requires SAFEWRECK_URL (HTTPS origin) and SAFEWRECK_TOKEN",
+  );
+const agentName =
+  process.env.SAFEWRECK_AGENT ?? process.env.MARKETCRASHLAB_AGENT;
+const port =
+  process.env.SAFEWRECK_PORT ?? process.env.MARKETCRASHLAB_PORT ?? "3000";
 if (!/^\d{1,5}$/.test(port)) throw new Error("Expected a numeric local port");
+const endpoint = remote
+  ? new URL(remote).origin + "/api/remote"
+  : "http://127.0.0.1:" + port + "/api";
+const auth = remote ? { Authorization: "Bearer " + token } : {};
 const session = { type: "string", description: "Session token from create" };
 const environment = {
   asset: { type: "string", enum: ["BTC", "ETH", "SOL"] },
@@ -35,7 +51,7 @@ function tool(name, description, properties, required = []) {
 }
 const asset = {
   type: "string",
-  description: "Uppercase Binance Spot base symbol e.g. ETH",
+  description: "Uppercase Hyperliquid perpetual base symbol e.g. ETH",
 };
 const interval = {
   type: "string",
@@ -141,13 +157,13 @@ const intelligence = [
 
   tool(
     "market_snapshot",
-    "Binance Spot latest trade, rolling 15s flow and multi-window pressure, closed candles, indicators and regime. Use get_orderbook for executable depth.",
+    "Hyperliquid perpetual latest trade, rolling 15s flow when covered and multi-window pressure, closed candles, indicators and regime. Use get_orderbook for executable depth.",
     candles,
     ["asset"],
   ),
   tool(
     "get_candles",
-    "Completed Binance Spot USDT candles in chronological order. Times in UTC milliseconds.",
+    "Completed Hyperliquid perpetual candles in chronological order. Times in UTC milliseconds.",
     candles,
     ["asset"],
   ),
@@ -210,7 +226,7 @@ const intelligence = [
   ),
   tool(
     "walk_forward",
-    "Compare hold long, momentum and mean reversion on historical Binance candles. Pick using train bars then evaluate on unseen test bars. Default 556 bars, train 180, test 60, 2 bps slippage per side. Supply end UTC ms for repeatability.",
+    "Compare hold long, momentum and mean reversion on historical Hyperliquid candles. Pick using train bars then evaluate on unseen test bars. Default 556 bars, train 180, test 60, 2 bps slippage per side. Supply end UTC ms for repeatability.",
     {
       ...candles,
       train: { type: "integer" },
@@ -224,7 +240,7 @@ const intelligence = [
 const tools = [
   tool(
     "live",
-    "Shared simulated USDT account on the local server. Supply asset for watch/read/long/short, margin for entries, target for Limit/Stop. Post-only requires GTC Limit. Use id to close, cancel pending or modify. Replacing pending orders loses queue priority. Filled positions allow TP/SL edits only. Live observers see your activity.",
+    "Shared simulated USDT account on the Safewreck server. Supply asset for watch/read/long/short, margin for entries, target for Limit/Stop. Post-only requires GTC Limit. Use id to close, cancel pending or modify. Replacing pending orders loses queue priority. Filled positions allow TP/SL edits only. Live observers see your activity.",
     {
       action: {
         type: "string",
@@ -279,7 +295,7 @@ const tools = [
   ),
   tool(
     "create_historical",
-    "Create a historical Binance Spot training session with ten warm-up days. Supply UTC YYYY-MM-DDTHH:mm and 1-2880 completed minutes. Use observe_training and step.",
+    "Create a historical Hyperliquid perpetual training session with public market history. Supply UTC YYYY-MM-DDTHH:mm and 1-2880 completed minutes. Use observe_training and step.",
     {
       asset,
       date: { type: "string" },
@@ -322,9 +338,10 @@ let clientName = "MCP client";
 let lastTool = "";
 async function presence(disconnect = false) {
   try {
-    await fetch("http://127.0.0.1:" + port + "/api/mcp-presence", {
+    await fetch(endpoint + "/mcp-presence", {
       method: "POST",
       headers: {
+        ...auth,
         "x-mcp-bridge": bridgeId,
         "x-mcp-name": encodeURIComponent(clientName),
         "x-mcp-tool": lastTool,
@@ -379,9 +396,10 @@ for await (const line of createInterface({
         (method === "tools/list" || method === "tools/call")))
   ) {
     connected = true;
-    void fetch("http://127.0.0.1:" + port + "/api/live", {
+    void fetch(endpoint + "/live", {
       method: "POST",
       headers: {
+        ...auth,
         "Content-Type": "application/json",
         "x-mcp-bridge": bridgeId,
         "x-mcp-name": encodeURIComponent(clientName),
@@ -397,10 +415,8 @@ for await (const line of createInterface({
   if (id === undefined) continue;
   if (method === "initialize") {
     const name = params?.clientInfo?.name;
-    if (process.env.MARKETCRASHLAB_AGENT?.trim())
-      clientName = process.env.MARKETCRASHLAB_AGENT.trim()
-        .slice(0, 60)
-        .toWellFormed();
+    if (agentName?.trim())
+      clientName = agentName.trim().slice(0, 60).toWellFormed();
     else if (typeof name === "string" && name.trim())
       clientName = name.trim().slice(0, 60).toWellFormed();
     initialized = true;
@@ -409,7 +425,7 @@ for await (const line of createInterface({
         ? params.protocolVersion
         : versions[0],
       capabilities: { tools: {} },
-      serverInfo: { name: "marketcrashlab", version: "1.0.0" },
+      serverInfo: { name: "safewreck", version: "1.0.0" },
     });
   } else if (method === "ping") result({});
   else if (!initialized) error(-32002, "Initialize first");
@@ -435,17 +451,17 @@ for await (const line of createInterface({
     async function invoke() {
       try {
         const response = await fetch(
-          "http://127.0.0.1:" +
-            port +
+          endpoint +
             (spec.name === "live" ||
             spec.name === "live_condition" ||
             intelligenceTools.includes(spec) ||
             intelligence.includes(spec)
-              ? "/api/live"
-              : "/api/agents"),
+              ? "/live"
+              : "/agents"),
           {
             method: "POST",
             headers: {
+              ...auth,
               "Content-Type": "application/json",
               "x-mcp-name": encodeURIComponent(clientName),
               "x-mcp-bridge": bridgeId,
@@ -471,7 +487,9 @@ for await (const line of createInterface({
           content: [
             {
               type: "text",
-              text: "Local simulation service unavailable. Start Next.js first.",
+              text: remote
+                ? "Safewreck remote service unavailable. Check your URL and token."
+                : "Local simulation service unavailable. Start Next.js first.",
             },
           ],
           isError: true,

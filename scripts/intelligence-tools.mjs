@@ -12,7 +12,7 @@ export const intelligenceTools = [
           maxItems: 12,
           uniqueItems: true,
           items: { type: "string" },
-          description: "Binance base symbols. Defaults to 12 markets.",
+          description: "Hyperliquid base symbols. Defaults to 12 markets.",
         },
         notional: {
           type: "number",

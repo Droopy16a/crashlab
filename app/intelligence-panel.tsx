@@ -366,7 +366,7 @@ function Evaluation({ asset }: { asset: string }) {
         </button>
       </div>
       <p>
-        Compare hold long, momentum and mean reversion on Binance history. Each
+        Compare hold long, momentum and mean reversion on Hyperliquid history. Each
         round picks the best rule over 180 candles and tests it on the next 60.
       </p>
       {error && <p role="alert">{error}</p>}

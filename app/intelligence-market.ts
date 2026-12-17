@@ -28,7 +28,7 @@ function integer(v: unknown, min: number, max: number) {
     throw Error("Invalid numeric bounds");
   return v;
 }
-import { request } from "./market-cache.ts";
+import { historyBars, recentTrades } from "./market-cache.ts";
 import { scan } from "./market-scan.ts";
 export async function analyze(input: Record<string, unknown>) {
   const { op, asset, interval = "1m" } = input;
@@ -41,10 +41,7 @@ export async function analyze(input: Record<string, unknown>) {
   const step = periods.get(interval)! * 60000;
   const snapshot = op === "market_snapshot";
   const historical = op === "walk_forward";
-  const serverNow =
-    op === "get_orderflow" ? Date.now() : (await request("time")).serverTime;
-  if (!Number.isSafeInteger(serverNow))
-    throw Error("Exchange clock unavailable");
+  const serverNow = Date.now();
   const until =
     historical && input.end !== undefined
       ? integer(input.end, 1, serverNow)
@@ -56,63 +53,19 @@ export async function analyze(input: Record<string, unknown>) {
     1000,
   );
   async function candles(base: string) {
-    const data = await request(
-      "klines?symbol=" +
-        encodeURIComponent(base) +
-        "USDT&interval=" +
-        interval +
-        "&limit=" +
-        limit +
-        "&endTime=" +
-        boundary,
+    const bars: Bar[] = await historyBars(
+      base,
+      interval as string,
+      step,
+      boundary,
+      limit,
     );
-    const bars: Bar[] = data.map(([time, o, h, l, c, v, end, q]: number[]) => ({
-      time,
-      end,
-      open: +o,
-      high: +h,
-      low: +l,
-      close: +c,
-      volume: +v,
-      quoteVolume: +q,
-    }));
-    if (
-      !bars.length ||
-      bars.some(
-        (b, i) =>
-          !Object.values(b).every(Number.isFinite) ||
-          b.low <= 0 ||
-          b.end > boundary ||
-          b.end !== b.time + step - 1 ||
-          (i > 0 && b.time - bars[i - 1].time !== step),
-      )
-    )
-      throw Error("Incomplete Binance history");
     return bars;
   }
   async function flow() {
-    const data = await request(
-      "trades?symbol=" +
-        encodeURIComponent(asset as string) +
-        "USDT&limit=" +
-        (snapshot ? 100 : limit),
-    );
-    if (!data.length) throw Error("No trades available");
-    return orderFlow(
-      data.map(
-        (r: {
-          price: string;
-          qty: string;
-          time: number;
-          isBuyerMaker: boolean;
-        }) => ({
-          price: +r.price,
-          quantity: +r.qty,
-          time: r.time,
-          buyerMaker: r.isBuyerMaker,
-        }),
-      ),
-    );
+    const trades = await recentTrades(asset as string);
+    if (!trades.length) throw Error("No trades available");
+    return orderFlow(trades.slice(-limit));
   }
   if (op === "get_orderflow") return { asset, ...(await flow()) };
   if (op === "get_correlations") {
@@ -142,7 +95,10 @@ export async function analyze(input: Record<string, unknown>) {
       ),
     };
   }
-  const metrics = indicators(bars);
+  const metrics = {
+    ...indicators(bars),
+    vwapMethod: "HLC3 weighted by base volume (estimate)",
+  };
   if (activity && snapshotData)
     return {
       ...snapshotData.markets[0],

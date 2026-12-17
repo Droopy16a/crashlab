@@ -71,12 +71,27 @@ test("faults delay or duplicate observations without exposing future prices", ()
 
 test("historical replay validates timestamps and never mutates cached source candles", async (t) => {
   const c = { ...scenario, source: "historical", date: "2024-02-04" };
-  const mock = t.mock.method(globalThis, "fetch", async (url) => {
-    const args = new URL(url).searchParams;
-    const rows = Array.from({ length: Number(args.get("limit")) }, (_, i) => {
-      const stamp = Number(args.get("startTime")) + 60000 * i;
-      return [stamp, "100", "102", "99", "101", "12", stamp + 59999];
-    });
+  const mock = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "https://api.hyperliquid.xyz/info");
+    const { type, req } = JSON.parse(options.body);
+    assert.equal(type, "candleSnapshot");
+    const rows = Array.from(
+      { length: (req.endTime + 1 - req.startTime) / 60000 },
+      (_, i) => {
+        const t = req.startTime + i * 60000;
+        return {
+          t,
+          T: t + 59999,
+          s: req.coin,
+          i: "1m",
+          o: "100",
+          h: "102",
+          l: "99",
+          c: "101",
+          v: "12",
+        };
+      },
+    );
     return { ok: true, json: async () => rows };
   });
   const data = await historical(c);

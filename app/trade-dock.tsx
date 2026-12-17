@@ -8,7 +8,7 @@ import { IconTrendingUp, IconTrendingDown, IconX } from "@tabler/icons-react";
 import Lab from "./lab";
 import type { LabState } from "./session";
 import { start, quoteText, priceText, type Asset } from "./market";
-import { listen } from "./binance-stream";
+import { listen } from "./hyperliquid-stream";
 import {
   initial,
   advanceTrades,
@@ -118,7 +118,7 @@ export default function TradeDock({
           : { ...initial, books: {} }),
   );
   const [processed, setProcessed] = useState(replay?.clock);
-  const currency = account.currency;
+  const currency = account.currency === "USDT" ? "USDC" : account.currency;
   const [panel, setPanel] = useState<Side | null>(null);
   const ticket = useExitValue(panel);
   const [expanded, expand] = useState(false);
@@ -154,7 +154,7 @@ export default function TradeDock({
     quotes[asset] = background[asset];
   }
   if (next !== account) setAccount(next);
-  const { owners, send, rules, notice, notify, busy } = useLiveAgents(
+  const { hosted, owners, send, rules, notice, notify, busy } = useLiveAgents(
     room,
     next,
     asset,
@@ -219,7 +219,7 @@ export default function TradeDock({
       <Positions
         send={room ? send : undefined}
         rules={rules}
-        owners={room ? owners : undefined}
+        owners={room && !hosted ? owners : undefined}
         focus={room?.focus?.id}
         blocked={
           busy ||
@@ -539,7 +539,7 @@ function Ticket({
           </div>
           {preview.cost < notional - 1e-8 && (
             <div role="status">
-              Only {money(preview.cost)} USDT visible · unfilled remainder
+              Only {money(preview.cost)} USDC visible · unfilled remainder
               cancels
             </div>
           )}

@@ -1,4 +1,4 @@
-import { tape, request } from "./market-cache.ts";
+import { tape, historyBars } from "./market-cache.ts";
 import { scan, symbols } from "./market-scan.ts";
 import {
   aggregate,
@@ -16,40 +16,10 @@ function history(asset: string, asOf: number) {
   const cached = hourly.get(asset);
   if (cached?.boundary === boundary) return cached.bars;
   if (hourly.size >= 48) hourly.delete(hourly.keys().next().value!);
-  const bars = request(
-    "klines?symbol=" +
-      encodeURIComponent(asset) +
-      "USDT&interval=1h&limit=100&endTime=" +
-      (boundary - 1),
-  )
-    .then((raw: number[][]) => {
-      const rows = raw.map(([time, o, h, l, c, v, end, q]) => ({
-        time,
-        open: +o,
-        high: +h,
-        low: +l,
-        close: +c,
-        volume: +v,
-        end,
-        quoteVolume: +q,
-      }));
-      if (
-        rows.at(-1)?.end !== boundary - 1 ||
-        rows.some(
-          (r, i) =>
-            !Object.values(r).every(Number.isFinite) ||
-            r.end !== r.time + hour - 1 ||
-            r.low <= 0 ||
-            (i > 0 && r.time !== rows[i - 1].time + hour),
-        )
-      )
-        throw Error("Incomplete hourly history");
-      return rows;
-    })
-    .catch(() => {
-      hourly.delete(asset);
-      return [];
-    });
+  const bars = historyBars(asset, "1h", hour, boundary - 1, 100).catch(() => {
+    hourly.delete(asset);
+    return [];
+  });
   hourly.set(asset, { bars, boundary });
   return bars;
 }
@@ -105,7 +75,9 @@ export async function opportunities(
   const memory = profile?.trades ?? [];
   const markets = snapshot.markets.map((m, i) => {
     const minutes = series[i],
-      seconds = tapes[i].seconds.filter((x) => x.end <= asOf);
+      seconds = tapes[i].seconds.filter(
+        (x) => x.end <= asOf && x.time > (tapes[i].start ?? Infinity),
+      );
     const higher = hours[i].filter((x) => x.end <= m.asOf);
     const levels = {
       "1m": structure(minutes),
@@ -186,8 +158,12 @@ export async function opportunities(
       price,
       buyShare: flow.buyShare,
       persistence: streak(seconds),
+      flowCoverageSeconds: m.flowCoverageSeconds,
       levels,
-      relative60sBps: m.windows[60].returnBps - snapshot.breadth60s.meanBps,
+      relative60sBps:
+        m.windows[60].returnBps == null || snapshot.breadth60s.meanBps == null
+          ? null
+          : m.windows[60].returnBps - snapshot.breadth60s.meanBps,
       peers,
       forward: analysis.forward,
       directions,
@@ -213,6 +189,6 @@ export async function opportunities(
     accuracy: profile ? { flow: profile.flow, ema: profile.ema } : undefined,
     markets,
     method:
-      "Historical means after current public round-trip cost. Match signs of momentum and taker delta over 30s for 30s forecasts or 5m otherwise. Wilson 95% win intervals assume independent trials. Forward uses trailing 30% with expanding training and cash when both means are negative. Memory covers last 50 profile exits. Estimates only.",
+      "Historical means after current public round-trip cost. Match momentum and taker delta for 30s, or 5m momentum alone for minute candles without signed volume. Wilson 95% win intervals assume independent trials. Forward uses trailing 30% with expanding training and cash when both means are negative. Memory covers last 50 profile exits. Estimates only.",
   };
 }

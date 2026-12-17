@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "marketcrashlab": {
+    "safewreck": {
       "type": "stdio",
       "command": "node",
       "args": ["scripts/agent-mcp.mjs"]

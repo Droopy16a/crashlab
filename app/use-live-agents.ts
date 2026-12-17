@@ -1,3 +1,5 @@
+import { browserOnly, browserLive } from "./browser-live";
+import { listen } from "./hyperliquid-stream";
 import { useEffect, useState, useRef } from "react";
 import { liveMarkers, type Owners, type Activity } from "./live";
 import type { Account } from "./trades";
@@ -33,6 +35,13 @@ export function useLiveAgents(
   const [rules, update] = useState<LiveRule[]>([]);
   const [notice, notify] = useState("");
   const [busy, working] = useState(false);
+  const browser = useRef<ReturnType<typeof browserLive> | undefined>(undefined);
+  const [hosted, setHosted] = useState(false);
+  const markets = [
+    ...new Set([asset, ...account.positions.map((p) => p.asset)]),
+  ]
+    .sort()
+    .join(",");
   const locked = useRef(false);
   const status = room?.status;
   const selected = useRef(asset);
@@ -40,6 +49,7 @@ export function useLiveAgents(
     selected.current = asset;
   }, [asset]);
   async function send(body: Record<string, unknown>) {
+    if (browser.current) return browser.current.send(body);
     if (locked.current) return;
     locked.current = true;
     working(true);
@@ -68,6 +78,30 @@ export function useLiveAgents(
   }
   useEffect(() => {
     if (!status) return;
+    if (browserOnly(location.hostname)) {
+      let store: Storage | undefined;
+      try {
+        store = window.sessionStorage;
+      } catch {
+        queueMicrotask(() =>
+          notify("Session storage unavailable · changes are temporary"),
+        );
+      }
+      const engine = browserLive(setAccount, notify, store);
+      browser.current = engine;
+      queueMicrotask(() => {
+        if (browser.current === engine) {
+          setHosted(true);
+          setAccount(engine.account);
+        }
+      });
+      window.addEventListener("pagehide", engine.persist);
+      return () => {
+        engine.persist();
+        window.removeEventListener("pagehide", engine.persist);
+        browser.current = undefined;
+      };
+    }
     const ctrl = new AbortController();
     let timer: number,
       version: string | undefined,
@@ -110,6 +144,14 @@ export function useLiveAgents(
       clearTimeout(timer);
     };
   }, [status, setAccount]);
+  useEffect(() => {
+    const engine = browser.current;
+    if (!engine || !hosted) return;
+    const off = markets
+      .split(",")
+      .map((symbol) => listen(symbol, (frame) => engine.frame(symbol, frame)));
+    return () => off.forEach((stop) => stop());
+  }, [markets, hosted]);
   const publish = room?.publish,
     markers = room?.markers,
     id = room?.focus?.id;
@@ -124,5 +166,5 @@ export function useLiveAgents(
         points: liveMarkers(account, owners, id, asset),
       });
   }, [account, owners, id, asset, markers]);
-  return { owners, send, rules, notice, notify, busy };
+  return { hosted, owners, send, rules, notice, notify, busy };
 }

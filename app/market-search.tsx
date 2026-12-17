@@ -22,7 +22,7 @@ export default function MarketSearch({
   select,
   close,
   loaded,
-  quote = "USDT",
+  quote = "USDC",
 }: {
   current: string;
   select: (a: string) => void;
@@ -49,15 +49,12 @@ export default function MarketSearch({
     async function load() {
       try {
         if (!cache || Date.now() > cache.expires) {
-          const r = await fetch(
-            "https://data-api.binance.vision/api/v3/exchangeInfo?showPermissionSets=false",
-            {
-              signal: AbortSignal.any([
-                ctrl.signal,
-                AbortSignal.timeout(12000),
-              ]),
-            },
-          );
+          const r = await fetch("https://api.hyperliquid.xyz/info", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ type: "meta" }),
+            signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(12000)]),
+          });
           if (!r.ok) throw Error();
           const markets = marketList(await r.json());
           cache = { markets, expires: Date.now() + 300000 };
@@ -143,7 +140,7 @@ export default function MarketSearch({
             : loaded
               ? "Replay & saved"
               : "Your markets"}
-          <span>Binance Spot</span>
+          <span>Hyperliquid Perps</span>
         </div>
         <div className="market-list">
           {list.map((a, i) => {
@@ -152,7 +149,7 @@ export default function MarketSearch({
             return (
               <Fragment key={a}>
                 {!query.trim() && i === preferred.length && (
-                  <p className="more-markets">All USDT markets</p>
+                  <p className="more-markets">All USDC markets</p>
                 )}
                 <div data-active={index === i}>
                   <button
@@ -163,7 +160,7 @@ export default function MarketSearch({
                     <CoinLogo asset={a} />
                     <span>
                       {a}
-                      <small>/{replay ? quote : "USDT"}</small>
+                      <small>/{replay ? quote : "USDC"}</small>
                     </span>
                     <small>{names[a] ?? ""}</small>
                     {a === current && <IconCheck />}
@@ -203,7 +200,7 @@ export default function MarketSearch({
           ) : !markets.length ? (
             <p>Loading markets…</p>
           ) : (
-            !list.length && <p>No matching USDT markets</p>
+            !list.length && <p>No matching USDC markets</p>
           )}
         </div>
         <div className="market-foot">

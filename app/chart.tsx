@@ -183,7 +183,7 @@ export default function Chart({
       aria-description="Scroll to zoom, drag with Crosshair to pan, double-click to reset"
       aria-label={
         live
-          ? "Binance price and volume chart"
+          ? "Hyperliquid price and volume chart"
           : source + " price and volume chart"
       }
       style={{ cursor: moving ? "grabbing" : "crosshair", overflow: "hidden" }}

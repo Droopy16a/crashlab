@@ -252,7 +252,7 @@ export async function POST(request: Request) {
       return fail("Invalid payload or bounds");
     if (
       error instanceof Error &&
-      /^(Replay|Incomplete|Binance)/.test(error.message)
+      /^(Replay|Incomplete|Hyperliquid)/.test(error.message)
     )
       return fail(error.message);
     return fail("Simulation failed", 500);

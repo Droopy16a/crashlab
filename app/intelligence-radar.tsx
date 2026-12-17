@@ -75,7 +75,7 @@ export function Radar({ id, signals }: { id?: string; signals: boolean }) {
       {error && <p role="alert">{error}</p>}
       {!data ? (
         <p>
-          Compare Binance Spot markets and cash after estimated execution costs.
+          Compare Hyperliquid markets and cash after estimated execution costs.
           This live snapshot is independent of training.
         </p>
       ) : (

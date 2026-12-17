@@ -23,42 +23,50 @@ test("scan runs without a browser, uses warm cache, and follows separately from 
     return socket;
   });
   const now = Date.now();
-  const fetch = t.mock.method(globalThis, "fetch", async (path) => {
-    const u = new URL(path);
-    const step = u.searchParams.get("interval") === "1s" ? 1000 : 60000;
-    const last = path.includes("endTime")
-      ? Number(u.searchParams.get("endTime")) + 1 - step
-      : Math.floor(now / step) * step -
-        (step === 1000 && path.includes("ETH") ? 1000 : 0);
+  const fetch = t.mock.method(globalThis, "fetch", async (path, options) => {
+    assert.equal(path, "https://api.hyperliquid.xyz/info");
+    const { type, coin, req } = JSON.parse(options.body);
+    if (type === "l2Book")
+      return Response.json({
+        coin,
+        time: now,
+        levels: [[{ px: "99", sz: "200" }], [{ px: "101", sz: "200" }]],
+      });
+    if (type === "recentTrades")
+      return Response.json(
+        Array.from({ length: coin === "BTC" ? 602 : 4 }, (_, i) => ({
+          coin,
+          px: "100",
+          sz: i % 2 ? "4" : "1",
+          side: i % 2 ? "B" : "A",
+          time: Math.floor(now / 1000) * 1000 - 1000 * (1 + Math.floor(i / 2)),
+          tid: 900 - i,
+        })),
+      );
+    assert.equal(type, "candleSnapshot");
     return Response.json(
-      path.endsWith("time")
-        ? { serverTime: now }
-        : path.includes("depth")
-          ? { asks: [[101, 200]], bids: [[99, 200]], lastUpdateId: 1 }
-          : path.includes("trades")
-            ? [{ time: now, price: "100", qty: "1", isBuyerMaker: true }]
-            : Array.from({ length: 1000 }, (_, i) => {
-                const time = last - (999 - i) * step;
-                return [
-                  time,
-                  100,
-                  100,
-                  100,
-                  100,
-                  5,
-                  time + step - 1,
-                  500,
-                  2,
-                  4,
-                ];
-              }),
+      Array.from({ length: 120 }, (_, i) => {
+        const t = req.endTime + 1 - 60000 * (120 - i);
+        return {
+          t,
+          T: t + 59999,
+          o: "100",
+          c: "100",
+          h: "100",
+          l: "100",
+          v: "5",
+          n: 2,
+        };
+      }),
     );
   });
   const body = { op: "scan_markets", assets: ["BTC", "ETH"] };
   const { markets, asOf } = await send(body);
   assert.equal(markets.length, 2);
   assert.ok(
-    markets.every((m) => m.flow.to === asOf && m.flow.buyShare === 0.8),
+    markets[0].flow.to === asOf &&
+      markets[0].flow.buyShare === 0.8 &&
+      markets[1].flow.buyShare === null,
   );
   const before = fetch.mock.callCount();
 
@@ -80,7 +88,17 @@ test("scan runs without a browser, uses warm cache, and follows separately from 
   const push = (price, id) =>
     sockets[0].onmessage({
       data: JSON.stringify({
-        data: { e: "trade", t: id, T: Date.now(), p: price, q: 2, m: true },
+        channel: "trades",
+        data: [
+          {
+            coin: "BTC",
+            time: Date.now(),
+            tid: id,
+            px: String(price),
+            sz: "2",
+            side: "A",
+          },
+        ],
       }),
     });
   const waiting = send({

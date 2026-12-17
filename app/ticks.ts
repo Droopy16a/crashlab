@@ -1,3 +1,4 @@
+import { readTrades } from "./archive.ts";
 import { start, type Asset, type Candle } from "./market.ts";
 import { historical, type Scenario } from "./scenarios.ts";
 
@@ -89,7 +90,7 @@ export function verifyTape(t: Tape, bars: Candle[]) {
           bar.high !== high))
     )
       throw Error(
-        "Trade archive does not match Binance candles. Choose a different period.",
+        "Trades do not match Hyperliquid candles. Supply a complete chronological trade file for this interval.",
       );
   }
   if (i !== t.rows.length) throw Error("Trades outside the replay window.");
@@ -98,19 +99,33 @@ export async function loadTicks(
   s: Scenario,
   asset: Asset,
   signal: AbortSignal,
+  file?: File,
 ) {
   const from = Date.parse(s.date + "Z");
-  const response = await fetch(
-    "/api/ticks?" +
-      new URLSearchParams({
-        asset,
-        from: String(from),
-        duration: String(s.duration),
-      }),
-    { signal },
-  );
-  const json = await response.json();
-  if (!response.ok) throw Error(json.error);
+  let json;
+  if (file?.size) {
+    if (file.size > 96 * 1024 * 1024)
+      throw Error("Use a JSON trade file smaller than 96 MiB.");
+    json = await readTrades(
+      JSON.parse(await file.text()),
+      asset,
+      from,
+      s.duration,
+    );
+    signal.throwIfAborted();
+  } else {
+    const response = await fetch(
+      "/api/ticks?" +
+        new URLSearchParams({
+          asset,
+          from: String(from),
+          duration: String(s.duration),
+        }),
+      { signal },
+    );
+    json = await response.json();
+    if (!response.ok) throw Error(json.error);
+  }
   const tape: Tape = {
     ...json,
     asset,

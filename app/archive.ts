@@ -1,119 +1,74 @@
-import { createHash } from "node:crypto";
-import { createInflateRaw } from "node:zlib";
-import type { Asset } from "./market.ts";
 import type { Tick } from "./ticks.ts";
 
-let cached: { key: string; zip: Buffer; hash: string } | undefined;
-async function download(key: string, signal: AbortSignal) {
-  if (cached?.key === key) return cached;
-  const url =
-    "https://data.binance.vision/data/spot/daily/trades/" + key + ".zip";
-  const options = {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]),
-    cache: "no-store" as const,
-  };
-  const check = await fetch(url + ".CHECKSUM", options);
-  if (!check.ok)
-    throw Error("Daily trades unavailable. Choose an earlier UTC date.");
-  const hash = (await check.text()).trim().split(/\s/)[0];
-  const response = await fetch(url, options);
-  if (!response.ok || !response.body)
-    throw Error("Binance trade download failed.");
-  const parts: Uint8Array[] = [];
-  let total = 0;
-  const reader = response.body.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.length;
-    if (total > 256 * 1024 * 1024) {
-      await reader.cancel();
-      throw Error("Daily archive exceeds the 256 MiB download limit.");
-    }
-    parts.push(value);
-  }
-  const zip = Buffer.concat(parts);
-  if (createHash("sha256").update(zip).digest("hex") !== hash)
-    throw Error("Trade archive checksum mismatch.");
-  cached = { key, zip, hash };
-  return cached;
-}
-
-// Binance daily archives contain one deflated CSV. Never extract paths to disk.
+// Hyperliquid trade IDs are not sequential. Preserve source order within a millisecond.
 export async function readTrades(
-  zip: Buffer,
+  raw: unknown,
+  asset: string,
   from: number,
-  to: number,
-  signal: AbortSignal,
-  rows: Tick[],
+  duration: number,
 ) {
-  if (
-    zip.length < 30 ||
-    zip.readUInt32LE(0) !== 0x04034b50 ||
-    zip.readUInt16LE(8) !== 8
-  )
-    throw Error("Unsupported archive.");
-  const offset = 30 + zip.readUInt16LE(26) + zip.readUInt16LE(28);
-  const compressed = zip.readUInt32LE(18);
-  if (!compressed || offset + compressed > zip.length)
-    throw Error("Invalid archive length.");
-  const stream = createInflateRaw({ chunkSize: 131072 });
-  stream.end(zip.subarray(offset, offset + compressed));
-  let carry = "";
-  for await (const chunk of stream) {
-    signal.throwIfAborted();
-    const lines = (carry + chunk.toString("ascii")).split("\n");
-    carry = lines.pop()!;
-    for (const line of lines) {
-      const fields = line.split(",");
-      const time = Number(fields[4]);
-      const us = time < 1e14 ? time * 1000 : time;
-      if (!Number.isSafeInteger(us)) throw Error("Invalid trade timestamp.");
-      if (us < from) continue;
-      if (us >= to) return;
-      const id = Number(fields[0]),
-        price = Number(fields[1]),
-        quantity = Number(fields[2]),
-        maker = fields[5]?.toLowerCase();
-      const prev = rows.at(-1);
-      if (
-        !Number.isSafeInteger(id) ||
-        !(price > 0 && quantity > 0 && Number.isFinite(price * quantity)) ||
-        !["true", "false"].includes(maker) ||
-        (prev && (prev.id + 1 !== id || us < prev.us))
-      )
-        throw Error("Incomplete or unordered Binance trades.");
-      if (rows.length >= 250000)
-        throw Error("Over 250,000 trades. Select a shorter replay.");
-      rows.push({ id, price, quantity, us, buyerMaker: maker === "true" });
-    }
+  if (!Array.isArray(raw) || !raw.length || raw.length > 250000)
+    throw Error("Supply 1–250,000 Hyperliquid trades as a JSON array.");
+  const to = from + duration * 60000;
+  const seen = new Set<string>();
+  const rows: Tick[] = [];
+  for (const trade of raw) {
+    if (
+      !trade ||
+      trade.coin !== asset ||
+      !Number.isSafeInteger(trade.time) ||
+      !Number.isSafeInteger(trade.tid) ||
+      !(trade.side === "B" || trade.side === "A") ||
+      typeof trade.px !== "string" ||
+      typeof trade.sz !== "string" ||
+      !(+trade.px > 0 && +trade.sz > 0 && Number.isFinite(trade.px * trade.sz))
+    )
+      throw Error("Invalid Hyperliquid trade for " + asset + ".");
+    if (trade.time < from || trade.time >= to) continue;
+    const key = trade.time + "/" + trade.tid;
+    if (seen.has(key)) throw Error("Duplicate Hyperliquid trade.");
+    seen.add(key);
+    rows.push({
+      us: trade.time * 1000,
+      id: trade.tid,
+      price: +trade.px,
+      quantity: +trade.sz,
+      buyerMaker: trade.side === "A",
+    });
   }
-  if (carry.trim()) throw Error("Incomplete final trade row.");
+  if (!rows.length)
+    throw Error(
+      "No trades in this interval. Import a complete trade file or select another period.",
+    );
+  rows.sort((a, b) => a.us - b.us);
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify(rows)),
+  );
+  return {
+    rows,
+    hashes: [
+      Array.from(new Uint8Array(digest), (n) =>
+        n.toString(16).padStart(2, "0"),
+      ).join(""),
+    ],
+  };
 }
 
 export async function archive(
-  asset: Asset,
+  asset: string,
   from: number,
   duration: number,
   signal: AbortSignal,
 ) {
-  const to = from + duration * 60000,
-    rows: Tick[] = [],
-    hashes: string[] = [];
-  for (
-    let day = Math.floor(from / 86400000) * 86400000;
-    day < to;
-    day += 86400000
-  ) {
-    const date = new Date(day).toISOString().slice(0, 10),
-      symbol = asset + "USDT";
-    const { zip, hash } = await download(
-      symbol + "/" + symbol + "-trades-" + date,
-      signal,
-    );
-    hashes.push(hash);
-    await readTrades(zip, from * 1000, to * 1000, signal, rows);
-  }
-  if (!rows.length) throw Error("No trades for this time window.");
-  return { rows, hashes };
+  const response = await fetch("https://api.hyperliquid.xyz/info", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "recentTrades", coin: asset }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+  });
+  if (!response.ok) throw Error("Hyperliquid trades unavailable.");
+  const raw = await response.json();
+  if (!Array.isArray(raw)) throw Error("Invalid Hyperliquid trade response.");
+  return readTrades(raw.reverse(), asset, from, duration);
 }

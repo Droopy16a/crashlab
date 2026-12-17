@@ -1,5 +1,6 @@
-import Intelligence from "./intelligence-panel";
-import { useBook } from "./use-binance";
+import { access, featureFor, type Access } from "./replay-access";
+import Link from "next/link";
+import { useBook } from "./use-hyperliquid";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   IconBook,
@@ -78,7 +79,7 @@ export default function Lab({ lab, account, quotes }: Input) {
     <dialog
       ref={dialog}
       className="lab"
-      aria-label="MarketCrashLab tools"
+      aria-label="Safewreck tools"
       onCancel={() => lab.show(null)}
       onClick={(e) => {
         if (e.target === e.currentTarget) lab.show(null);
@@ -113,11 +114,7 @@ export default function Lab({ lab, account, quotes }: Input) {
             <Sessions run={run} lab={lab} account={account} />
           )}
           {page === "Agent Lab" && (
-            <ExternalAgents
-              asset={lab.view.asset}
-              live={!run}
-              watch={lab.watch}
-            />
+            <ExternalAgents live={!run} watch={lab.watch} />
           )}
           {page === "Portfolio" && (
             <Report account={account} lab={lab} quotes={quotes} />
@@ -155,9 +152,18 @@ function SetupForm({ run, lab }: { run: Run; lab: LabState }) {
   );
   const [market, setMarket] = useState(lab.requestedAsset ?? lab.view.asset);
   const [search, showSearch] = useState(false);
+  const [openedAt] = useState(() => Date.now());
   const [useTicks, setTicks] = useState(!!run.dataset.tape);
   const ticks = source === "historical" && useTicks;
-  const unit = source === "historical" ? "USDT" : "USD";
+  const unit = source === "historical" ? "USDC" : "USD";
+  const [usage, setUsage] = useState<Access>();
+  useEffect(() => {
+    const controller = new AbortController();
+    access(undefined, controller.signal)
+      .then(setUsage)
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
@@ -250,6 +256,11 @@ function SetupForm({ run, lab }: { run: Run; lab: LabState }) {
     setBusy(true);
     setError("");
     try {
+      const feature = featureFor(scenario, execution, n("capital"), stress);
+      if (feature !== "preset" && usage?.plan?.toLowerCase() === "free")
+        throw Error(
+          "Custom scenarios and historical replays require Pro or higher.",
+        );
       const dataset =
         source === "synthetic"
           ? synthetic(scenario)
@@ -258,12 +269,14 @@ function SetupForm({ run, lab }: { run: Run; lab: LabState }) {
                 scenario,
                 text("asset") as Asset,
                 controller.signal,
+                form.get("trades") as File,
               )
             : await historical(
                 scenario,
                 controller.signal,
                 assets.includes(market) ? assets : [market],
               );
+      await access(feature, controller.signal);
       if (!controller.signal.aborted)
         lab.load({
           scenario,
@@ -283,6 +296,20 @@ function SetupForm({ run, lab }: { run: Run; lab: LabState }) {
   return (
     <form onSubmit={apply}>
       <h2>New replay</h2>
+      <div className="lab-usage">
+        <span>
+          {usage
+            ? usage.plan + " · " + usage.remaining + " simulations remaining"
+            : "Simulation plan"}
+        </span>
+        <Link href="/pricing">View plans</Link>
+      </div>
+      {usage?.plan?.toLowerCase() === "free" && (
+        <p>
+          On Free, select a seeded market event with the default settings. Pro
+          adds custom settings and historical replay.
+        </p>
+      )}
       <p>
         Start a new virtual account. Save the current run in Sessions first if
         you want to keep it.
@@ -296,7 +323,7 @@ function SetupForm({ run, lab }: { run: Run; lab: LabState }) {
             aria-pressed={source === item}
             onClick={() => setSource(item)}
           >
-            {item === "synthetic" ? "Seeded simulation" : "Binance history"}
+            {item === "synthetic" ? "Seeded simulation" : "Hyperliquid history"}
           </button>
         ))}
       </div>
@@ -316,12 +343,22 @@ function SetupForm({ run, lab }: { run: Run; lab: LabState }) {
             ))}
           </div>
           {ticks && (
-            <p>
-              Binance Spot · One market · 1–60 minutes · Up to 250,000 trades.
-              Playback follows exchange time. Entry and exit fills share printed
-              volume. Additional spread and slippage default to zero. Pick
-              another market here to begin a new run.
-            </p>
+            <>
+              <p>
+                Import a chronological Hyperliquid trades JSON array for 1–60
+                completed minutes. Up to 250,000 prints. Files stay in your
+                browser and are checked against candle history. Without a file,
+                only the latest ten prints are available.
+              </p>
+              <label>
+                Trade file · JSON
+                <input
+                  type="file"
+                  name="trades"
+                  accept=".json,application/json"
+                />
+              </label>
+            </>
           )}
         </>
       )}
@@ -348,7 +385,7 @@ function SetupForm({ run, lab }: { run: Run; lab: LabState }) {
               onClick={() => showSearch(true)}
               title="Search crypto"
             >
-              {market}/USDT
+              {market} perpetual
               <IconSearch />
             </button>
             {search && (
@@ -369,7 +406,14 @@ function SetupForm({ run, lab }: { run: Run; lab: LabState }) {
             required
             name="date"
             type="datetime-local"
-            defaultValue={s.date}
+            key={source + String(ticks)}
+            defaultValue={
+              source === "historical" && s.source !== "historical"
+                ? new Date(openedAt - (ticks ? 2 : 2882) * 60000)
+                    .toISOString()
+                    .slice(0, 16)
+                : s.date
+            }
           />
         </label>
         {field("capital", "Capital · " + unit, run.capital, 100, 100000000)}
@@ -377,7 +421,7 @@ function SetupForm({ run, lab }: { run: Run; lab: LabState }) {
           {field(
             "duration",
             "Duration · minutes",
-            ticks ? (run.dataset.tape ? s.duration : 15) : s.duration,
+            ticks ? (run.dataset.tape ? s.duration : 1) : s.duration,
             1,
             ticks ? 60 : 2880,
           )}
@@ -535,15 +579,19 @@ function SetupForm({ run, lab }: { run: Run; lab: LabState }) {
       </details>
       {source === "historical" && !ticks && (
         <p>
-          Uses completed one-minute USDT candles from Binance. Market events
-          modify history.
+          Uses Hyperliquid perpetual candles with a one-day warm-up. Choose a
+          start within the last 59 hours. Market events modify history.
         </p>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p role="alert">
+          {error} <Link href="/pricing">View plans</Link>
+        </p>
+      )}
       <button className="primary" disabled={busy}>
         {busy
           ? ticks
-            ? "Verifying daily trades…"
+            ? "Verifying trades…"
             : "Loading candles…"
           : "Start replay"}
         <IconArrowRight />
@@ -630,20 +678,23 @@ function Sessions({
 }
 
 function ExternalAgents({
-  asset,
   live,
   watch,
 }: {
-  asset: string;
   live: boolean;
   watch: LabState["watch"];
 }) {
   const [agents, setAgents] = useState<Client[]>([]);
-  const [archives, setArchives] = useState<Client[]>([]);
+  const [hosted] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname),
+  );
 
   const [count, setCount] = useState<number | null>();
   const [waiting, setWaiting] = useState(0);
   useEffect(() => {
+    if (hosted) return;
     const controller = new AbortController();
     let timer: number;
     async function refresh() {
@@ -660,7 +711,7 @@ function ExternalAgents({
         if (!controller.signal.aborted) {
           setCount(data.count);
           setAgents(data.agents ?? []);
-          setArchives(data.archives ?? []);
+
           setWaiting(data.waiting ?? 0);
         }
       } catch {
@@ -670,41 +721,49 @@ function ExternalAgents({
     }
 
     async function copyToClipboard(button: HTMLButtonElement): Promise<void> {
-    const container = button.closest(".command-container");
-    const command = container?.querySelector<HTMLElement>(".command");
-    const copyIcon = button.querySelector<SVGElement>(".copy-icon");
-    const checkIcon = button.querySelector<SVGElement>(".check-icon");
+      const container = button.closest(".command-container");
+      const command = container?.querySelector<HTMLElement>(".command");
+      const copyIcon = button.querySelector<SVGElement>(".copy-icon");
+      const checkIcon = button.querySelector<SVGElement>(".check-icon");
 
-    if (!command || !copyIcon || !checkIcon) return;
+      if (!command || !copyIcon || !checkIcon) return;
 
-    try {
-      await navigator.clipboard.writeText(command.textContent?.trim() ?? "");
+      try {
+        await navigator.clipboard.writeText(command.textContent?.trim() ?? "");
 
-      copyIcon.classList.add("hidden");
-      checkIcon.classList.remove("hidden");
-      button.setAttribute("aria-label", "Copied");
+        copyIcon.classList.add("hidden");
+        checkIcon.classList.remove("hidden");
+        button.setAttribute("aria-label", "Copied");
 
-      setTimeout(() => {
-        copyIcon.classList.remove("hidden");
-        checkIcon.classList.add("hidden");
-        button.setAttribute("aria-label", "Copy command");
-      }, 2000);
-    } catch (error) {
-      console.error("Failed to copy command:", error);
+        setTimeout(() => {
+          copyIcon.classList.remove("hidden");
+          checkIcon.classList.add("hidden");
+          button.setAttribute("aria-label", "Copy command");
+        }, 2000);
+      } catch (error) {
+        console.error("Failed to copy command:", error);
+      }
     }
-  }
 
-  document.querySelectorAll<HTMLButtonElement>(".copy-button")
-    .forEach((button) => {
-      button.addEventListener("click", () => copyToClipboard(button));
-    });
+    document
+      .querySelectorAll<HTMLButtonElement>(".copy-button")
+      .forEach((button) => {
+        button.addEventListener("click", () => copyToClipboard(button));
+      });
 
     void refresh();
     return () => {
       controller.abort();
       clearTimeout(timer);
     };
-  }, []);
+  }, [hosted]);
+  if (hosted)
+    return (
+      <>
+        <h2>Agent Lab</h2>
+        <p>The MCP bridge runs in the local Safewreck workspace.</p>
+      </>
+    );
   return (
     <div className="agent-presence">
       <div>
@@ -743,13 +802,7 @@ function ExternalAgents({
             </div>
           </div>
         ))}
-      {/* <Intelligence
-        agents={[
-          ...agents,
-          ...archives.map((a) => ({ ...a, name: a.name + " · Archived" })),
-        ]}
-        asset={asset}
-      /> */}
+
       {count != null && waiting > 0 && (
         <p>
           {waiting} {waiting === 1 ? "bridge" : "bridges"} waiting for an MCP
@@ -758,8 +811,8 @@ function ExternalAgents({
       )}
       {count === 0 && !waiting && (
         <p>
-          Start MarketCrashLab from your MCP client. Running the script in a
-          terminal alone leaves it waiting for a client.
+          Start Safewreck from your MCP client. Running the script in a terminal
+          alone leaves it waiting for a client.
         </p>
       )}
       <details>
@@ -767,22 +820,28 @@ function ExternalAgents({
         {/* <p>
           Open cmd
         </p> */}
-        
-        <div className="command-container">
-          <code className="command">codex mcp add marketcrashlab -- "C:\Program Files\nodejs\node.exe" C:\Users\33767\Desktop\crashlab\scripts\agent-mcp.mjs</code>
 
-          <button type="button" className="copy-button" aria-label="Copy command">
+        <div className="command-container">
+          <code className="command">
+            codex mcp add safewreck -- node scripts/agent-mcp.mjs
+          </code>
+
+          <button
+            type="button"
+            className="copy-button"
+            aria-label="Copy command"
+          >
             <svg
               className="copy-icon"
               fill="none"
               viewBox="0 0 24 24"
-              stroke-width="1.5"
+              strokeWidth="1.5"
               stroke="currentColor"
               aria-hidden="true"
             >
               <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
+                strokeLinecap="round"
+                strokeLinejoin="round"
                 d="M16.5 8.25V6a2.25 2.25 0 00-2.25-2.25H6A2.25 2.25 0 003.75 6v8.25A2.25 2.25 0 006 16.5h2.25m8.25-8.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-7.5A2.25 2.25 0 018.25 18v-1.5m8.25-8.25h-6a2.25 2.25 0 00-2.25 2.25v6"
               />
             </svg>
@@ -791,13 +850,13 @@ function ExternalAgents({
               className="check-icon hidden"
               fill="none"
               viewBox="0 0 24 24"
-              stroke-width="1.5"
+              strokeWidth="1.5"
               stroke="currentColor"
               aria-hidden="true"
             >
               <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
+                strokeLinecap="round"
+                strokeLinejoin="round"
                 d="M4.5 12.75l6 6 9-13.5"
               />
             </svg>
@@ -814,6 +873,20 @@ function ExternalAgents({
 
 function Report({ lab, account, quotes }: Input) {
   const { run } = lab;
+  const [denial, setDenial] = useState("");
+  const [checking, setChecking] = useState(false);
+  async function download(...args: Parameters<typeof exportFile>) {
+    setChecking(true);
+    setDenial("");
+    try {
+      await access("export");
+      exportFile(...args);
+    } catch (error) {
+      setDenial(message(error));
+    } finally {
+      setChecking(false);
+    }
+  }
   const stats = report(
     account,
     Object.fromEntries(
@@ -840,7 +913,7 @@ function Report({ lab, account, quotes }: Input) {
       ? tickTime(clock)
       : new Date(run ? run.dataset.epoch + clock * 60000 : clock).toISOString();
   const csv = () =>
-    exportFile(
+    download(
       "history",
       [
         "id,asset,side,kind,opened,closed,entry,exit,margin,leverage,fees,pnl,reason,orderId,entryTradeId,exitTradeId",
@@ -870,7 +943,8 @@ function Report({ lab, account, quotes }: Input) {
     <>
       <h2>Portfolio</h2>
       <p>
-        Simulated · {sourceLabel(run)} · {account.currency} · {engineVersion}
+        Simulated · {sourceLabel(run)} ·{" "}
+        {account.currency === "USD" ? "USD" : "USDC"} · {engineVersion}
       </p>
       <div className="stats">
         {Object.entries({
@@ -1005,11 +1079,16 @@ function Report({ lab, account, quotes }: Input) {
       ) : (
         <p>Closed positions will appear here.</p>
       )}
-      <div className="save-row">
+      {denial && (
+        <p role="alert">
+          {denial} <Link href="/pricing">View plans</Link>
+        </p>
+      )}
+      <fieldset disabled={checking} className="save-row">
         <button
           className="primary"
           onClick={() =>
-            exportFile("report", { engineVersion, config, stats, account })
+            download("report", { engineVersion, config, stats, account })
           }
         >
           <IconDownload />
@@ -1021,7 +1100,7 @@ function Report({ lab, account, quotes }: Input) {
         {run && (
           <button
             onClick={() =>
-              exportFile("candles", {
+              download("candles", {
                 engineVersion,
                 config,
                 intervalMinutes: 1,
@@ -1040,7 +1119,7 @@ function Report({ lab, account, quotes }: Input) {
         {run?.dataset.tape && lab.view.cursor && (
           <button
             onClick={() =>
-              exportFile("ticks", {
+              download("ticks", {
                 engineVersion,
                 config,
                 asset: run.asset,
@@ -1051,7 +1130,7 @@ function Report({ lab, account, quotes }: Input) {
             Ticks JSON
           </button>
         )}
-      </div>
+      </fieldset>
     </>
   );
 }
@@ -1077,8 +1156,8 @@ function Book({ lab, account, quotes }: Input) {
         {run
           ? "Illustrative levels from the simulated spread and depth. Fills use aggregate capacity."
           : streaming
-            ? "Binance Spot · Top 10 levels · 100 ms"
-            : "Binance Spot · Top 10 levels · REST"}
+            ? "Hyperliquid Perps · Live depth"
+            : "Hyperliquid Perps · REST depth"}
       </p>
       {error || lab.blocked ? (
         <p>Depth unavailable</p>
@@ -1100,7 +1179,8 @@ function Book({ lab, account, quotes }: Input) {
             ))}
           </div>
           <p aria-hidden="true">
-            Spread <span className="spread-skeleton" /> {account.currency}
+            Spread <span className="spread-skeleton" />{" "}
+            {account.currency === "USD" ? "USD" : "USDC"}
           </p>
         </div>
       ) : (
@@ -1143,7 +1223,7 @@ function Book({ lab, account, quotes }: Input) {
                 ? book.ask - book.bid
                 : data.asks[0][0] - data.bids[0][0],
             )}{" "}
-            {account.currency}
+            {account.currency === "USD" ? "USD" : "USDC"}
           </p>
         </>
       )}

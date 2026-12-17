@@ -387,6 +387,7 @@ export default function Positions({
   expanded,
   expand,
 }: Props) {
+  const currency = account.currency === "USDT" ? "USDC" : account.currency;
   const visible = !!useExitValue(expanded ? true : null, "(max-width: 1000px)");
   const positions = account.positions.filter(
     (p) => !focus || owners?.[p.orderId ?? p.id]?.id === focus,
@@ -434,10 +435,7 @@ export default function Positions({
           <button
             className="wallet"
             title={
-              "Available · " +
-              priceText(available(account)) +
-              " " +
-              account.currency
+              "Available · " + priceText(available(account)) + " " + currency
             }
             aria-label="Show simulated balance"
             onClick={() => expand(true)}
@@ -470,7 +468,7 @@ export default function Positions({
                       : undefined
                   }
                   key={p.id}
-                  currency={account.currency}
+                  currency={currency}
                   p={p}
                   quote={quotes[p.asset]}
                   settings={executionAt(account)}
@@ -495,13 +493,17 @@ export default function Positions({
           <div className="position-balance">
             <span>
               <IconWallet size={18} />{" "}
-              {owners ? "Shared balance" : "Simulated balance"}
+              {owners
+                ? "Shared balance"
+                : send
+                  ? "Tab balance"
+                  : "Simulated balance"}
             </span>
             <strong>
-              {priceText(account.balance)} {account.currency}
+              {priceText(account.balance)} {currency}
             </strong>
             <p>
-              {priceText(available(account))} {account.currency} available
+              {priceText(available(account))} {currency} available
             </p>
             {send && (
               <button
@@ -511,7 +513,9 @@ export default function Positions({
                 onClick={() => {
                   if (
                     window.confirm(
-                      "Reset this shared simulation to 10,000 USDT? Saved agent journals are kept.",
+                      owners
+                        ? "Reset this shared simulation to 10,000 USDC? Saved agent journals are kept."
+                        : "Reset this tab’s simulation to 10,000 USDC?",
                     )
                   )
                     send({ op: "execution_settings", reset: true });

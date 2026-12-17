@@ -4,10 +4,11 @@ import {
   appendPrint,
   listen,
   request,
-  levels,
+  readCandle,
+  readBook,
   type Book,
   type Frame,
-} from "./binance-stream";
+} from "./hyperliquid-stream";
 
 type Snapshot = {
   asset: Asset;
@@ -18,13 +19,13 @@ type Snapshot = {
   updated: number;
   streaming: boolean;
 };
-export function useBinance(
+export function useHyperliquid(
   asset: Asset,
   minutes: number,
   enabled: boolean,
   following: boolean,
 ) {
-  const symbol = asset + "USDT",
+  const symbol = asset,
     interval = minutes >= 60 ? minutes / 60 + "h" : minutes + "m",
     key = symbol + interval;
   const [snapshot, setSnapshot] = useState<Snapshot>();
@@ -83,18 +84,19 @@ export function useBinance(
       loading = true;
       try {
         const rows = await request(
-          "klines?symbol=" + symbol + "&interval=" + interval + "&limit=260",
+          {
+            type: "candleSnapshot",
+            req: {
+              coin: asset,
+              interval,
+              startTime: Date.now() - 260 * minutes * 60000,
+              endTime: Date.now(),
+            },
+          },
           ctrl.signal,
         );
         if (ctrl.signal.aborted) return;
-        const next: Candle[] = rows.map(([t, o, h, l, c, v]: number[]) => ({
-          time: (t - epoch) / 60000,
-          open: +o,
-          high: +h,
-          low: +l,
-          close: +c,
-          volume: +v,
-        }));
+        const next: Candle[] = rows.slice(-260).map(readCandle);
         if (
           !next.length ||
           next.some(
@@ -112,7 +114,7 @@ export function useBinance(
         )
           throw Error();
         bars = next;
-        seen = -1;
+        seen = frame?.last?.id ?? -1;
         lastKline = undefined;
         refresh();
       } catch (e) {
@@ -179,11 +181,11 @@ export function useBook(asset: string, enabled: boolean) {
       if (current || ctrl.signal.aborted) return;
       try {
         const data = await request(
-          "depth?symbol=" + asset + "USDT&limit=10",
+          { type: "l2Book", coin: asset },
           ctrl.signal,
         );
         if (!current && !ctrl.signal.aborted)
-          set({ asset, book: levels(data) });
+          set({ asset, book: readBook(data) });
       } catch {
         if (!current && !ctrl.signal.aborted) set({ asset, error: true });
       }

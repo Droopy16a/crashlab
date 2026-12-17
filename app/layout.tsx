@@ -4,9 +4,9 @@ import "./globals.css";
 import "./motion.css";
 
 export const metadata: Metadata = {
-  title: "MarketCrashLab · Markets",
+  title: "Safewreck · Markets",
   description:
-    "Simulate trades, replay Binance history and benchmark strategies under stress.",
+    "Simulate trades, replay Hyperliquid history and benchmark strategies under stress.",
 };
 
 export default function RootLayout({

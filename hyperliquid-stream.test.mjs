@@ -8,7 +8,7 @@ import {
   appendPrint,
   listen,
   levels,
-} from "./app/binance-stream.ts";
+} from "./app/hyperliquid-stream.ts";
 
 test("intra-frame reversal triggers the stop before the recovery", () => {
   const a = place(
@@ -43,7 +43,7 @@ test("trade candles preserve extremes and roll at the UTC boundary", () => {
   );
   assert.throws(() => levels({ asks: [["10", "2"]], bids: [["12", "4"]] }));
 });
-test("shared stream repairs gaps before releasing buffered prints, ignores duplicates and reconnects", async (t) => {
+test("shared stream orders by time, accepts nonsequential hashes, ignores duplicates and reconnects", async (t) => {
   const sockets = [];
   const now = Date.now();
   const original = {};
@@ -59,21 +59,7 @@ test("shared stream repairs gaps before releasing buffered prints, ignores dupli
         this.onclose?.();
       }
     },
-    fetch: async (url) =>
-      Response.json(
-        url.includes("ticker/")
-          ? {
-              symbol: "BTCUSDT",
-              lastId: 10,
-              closeTime: now,
-              lastPrice: 100,
-              openPrice: 99,
-            }
-          : [
-              { id: 11, time: now, price: "95", qty: "2" },
-              { id: 12, time: now, price: "101", qty: "1" },
-            ],
-      ),
+    fetch: async () => Response.json([]),
   })) {
     original[k] = globalThis[k];
     globalThis[k] = v;
@@ -95,23 +81,17 @@ test("shared stream repairs gaps before releasing buffered prints, ignores dupli
   function send(id) {
     sockets[0].onmessage({
       data: JSON.stringify({
-        stream: "btcusdt@trade",
-        data: { s: "BTCUSDT", e: "trade", t: id, T: now, p: "101", q: "1" },
+        channel: "trades",
+        data: [{ coin: "BTC", time: now, tid: id, px: "101", sz: "1" }],
       }),
     });
   }
   send(12);
   send(12);
+  send(2);
+  send(11);
   await delay(30);
-  assert.equal(states.at(-1), true);
-  assert.deepEqual(ids, []);
-  await delay(1100);
-  assert.deepEqual(ids, [11, 12]);
-  send(12);
-  send(13);
-  send(13);
-  await delay(30);
-  assert.deepEqual(ids, [11, 12, 13]);
+  assert.deepEqual(ids, [1, 2, 3]);
   assert.equal(states.at(-1), false);
   sockets[0].close();
   await delay(1050);

@@ -750,3 +750,4 @@ footer section {
 .hidden {
   display: none;
 }
+header h1 a, .plans-link{color:inherit;text-decoration:none}.plans-link{display:block;padding:10px 12px;font-size:14px;border-radius:10px}.plans-link:hover{background:#ffffff14}

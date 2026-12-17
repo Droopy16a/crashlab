@@ -1,9 +1,12 @@
+import { access } from "../../billing.ts";
 import { archive } from "../../archive";
 import { validAsset } from "../../markets";
 import { type Asset } from "../../market";
 
 let busy = false;
 export async function GET(request: Request) {
+  if ((await access(request)).plan === "Free")
+    return Response.json({ error: "Replay requires Pro." }, { status: 403 });
   const url = new URL(request.url);
   const asset = url.searchParams.get("asset") as Asset;
   const from = Number(url.searchParams.get("from")),

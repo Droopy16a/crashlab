@@ -1,14 +1,14 @@
-# MarketCrashLab — AGENTS.md
+# Safewreck — AGENTS.md
 
 ## 1. Project identity
 
-**Project name:** MarketCrashLab
+**Project name:** Safewreck
 
 **Product category:** Professional trading simulation, financial market replay, stress testing and AI agent training platform.
 
 **Mission:** Build a realistic and reproducible financial simulation environment where humans, algorithmic traders and AI agents can develop, test and improve trading strategies without risking real money.
 
-MarketCrashLab must not become another basic paper trading application. Its core competitive advantage must be its realistic simulation engine, configurable market conditions, historical replay and AI integration.
+Safewreck must not become another basic paper trading application. Its core competitive advantage must be its realistic simulation engine, configurable market conditions, historical replay and AI integration.
 
 The platform should eventually become a professional sandbox for financial experimentation.
 
@@ -37,7 +37,7 @@ Never claim that a feature works unless it has been implemented and tested.
 
 ## 3. Product vision
 
-MarketCrashLab consists of four interconnected products.
+Safewreck consists of four interconnected products.
 
 ### 3.1 Trading Arena
 
@@ -151,7 +151,7 @@ All scenario executions must be reproducible when using the same configuration, 
 
 ### 3.4 Agent Lab
 
-Create an environment where external AI agents and algorithmic strategies can interact with MarketCrashLab.
+Create an environment where external AI agents and algorithmic strategies can interact with Safewreck.
 
 Users should be able to:
 
@@ -166,7 +166,7 @@ Users should be able to:
 - Export datasets for reinforcement learning.
 - Run reproducible benchmarks.
 
-MarketCrashLab must remain model-agnostic.
+Safewreck must remain model-agnostic.
 
 Potential integrations include:
 
